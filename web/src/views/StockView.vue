@@ -376,7 +376,7 @@ onMounted(load)
           <header class="inline-form-block-head">
             <span>1. {{ formMode === 'ajuste' ? 'Stock a ajustar' : 'Origen del ingreso' }}</span>
           </header>
-          <div class="grid formgrid p-fluid inline-form-grid">
+          <div class="grid formgrid p-fluid inline-form-grid stock-entry-grid">
             <div class="field col-12 md:col-6">
               <label>Depósito</label>
               <Select
@@ -411,48 +411,47 @@ onMounted(load)
           <header class="inline-form-block-head">
             <span>2. {{ formMode === 'ajuste' ? 'Resultado del ajuste' : 'Detalle del ingreso' }}</span>
           </header>
-          <div v-if="selectedProduct?.esImportado" class="field col-12 md:col-6">
+          <div class="grid formgrid p-fluid inline-form-grid stock-entry-grid">
+            <div v-if="selectedProduct?.esImportado" class="field col-12 md:col-6">
             <label>Código de importación</label>
             <Select v-model="form.importacionId" :options="importOptions" option-label="codigo" option-value="id"
-              filter placeholder="Seleccionar importación" required @change="importChanged" />
+              filter placeholder="Seleccionar importación" required size="small" @change="importChanged" />
             <AppButton type="button" label="+ Nueva importación" text size="small" @click="quickImport = { codigo: '', numeroDespacho: '', fecha: isoDate(), observaciones: '' }; quickImportVisible = true" />
-          </div>
-          <div v-if="selectedProduct?.esImportado && selectedProduct.colores.length && form.importacionId && !selectedProduct.controlPorLotes" class="field col-12 md:col-6">
+            </div>
+            <div v-if="selectedProduct?.esImportado && selectedProduct.colores.length && form.importacionId && !selectedProduct.controlPorLotes" class="field col-12 md:col-6">
             <label>Color</label>
-            <Select v-model="form.color" :options="selectedProduct.colores" required @change="importChanged" />
-          </div>
-          <div v-if="selectedDeposito?.usaImportaciones === false && selectedProduct?.colores.length && !selectedProduct.controlPorLotes" class="field col-12 md:col-6">
+              <Select v-model="form.color" :options="selectedProduct.colores" required size="small" @change="importChanged" />
+            </div>
+            <div v-if="selectedDeposito?.usaImportaciones === false && selectedProduct?.colores.length && !selectedProduct.controlPorLotes" class="field col-12 md:col-6">
             <label>Variante (color)</label>
-            <Select v-model="form.color" :options="selectedProduct.colores" required @change="importChanged" />
-          </div>
-          <template v-if="formMode === 'ajuste'">
-            <Message severity="info" class="mb-3" :closable="false">
+              <Select v-model="form.color" :options="selectedProduct.colores" required size="small" @change="importChanged" />
+            </div>
+            <template v-if="formMode === 'ajuste'">
+            <Message severity="info" class="col-12 mb-3" :closable="false">
               Indicá la existencia física real. El sistema registrará automáticamente la diferencia como un movimiento de ajuste.
             </Message>
-            <div class="grid formgrid p-fluid inline-form-grid">
               <div class="field col-12 md:col-4">
                 <label>Stock actual</label>
-                <InputNumber :model-value="selectedProduct?.esImportado || selectedDeposito?.usaImportaciones === false ? selectedBucket?.saldoM2 ?? 0 : selectedProduct?.stockActualM2 ?? 0" suffix=" m²" disabled />
+                <InputNumber :model-value="selectedProduct?.esImportado || selectedDeposito?.usaImportaciones === false ? selectedBucket?.saldoM2 ?? 0 : selectedProduct?.stockActualM2 ?? 0" suffix=" m²" disabled size="small" />
               </div>
               <div class="field col-12 md:col-4">
                 <label>Nuevo stock (m²)</label>
-                <InputNumber v-model="form.nuevoStockM2" :min="0" :min-fraction-digits="2" :max-fraction-digits="2" required />
+                <InputNumber v-model="form.nuevoStockM2" :min="0" :min-fraction-digits="2" :max-fraction-digits="2" required size="small" />
               </div>
               <div class="field col-12 md:col-4">
                 <label>Diferencia</label>
-                <InputNumber :model-value="form.nuevoStockM2 - Number(selectedProduct?.esImportado || selectedDeposito?.usaImportaciones === false ? selectedBucket?.saldoM2 ?? 0 : selectedProduct?.stockActualM2 ?? 0)" suffix=" m²" disabled />
+                <InputNumber :model-value="form.nuevoStockM2 - Number(selectedProduct?.esImportado || selectedDeposito?.usaImportaciones === false ? selectedBucket?.saldoM2 ?? 0 : selectedProduct?.stockActualM2 ?? 0)" suffix=" m²" disabled size="small" />
               </div>
-            </div>
           </template>
           <template v-else-if="selectedProduct?.controlPorLotes">
-            <Message severity="info" class="mb-3" :closable="false">
+            <Message severity="info" class="col-12 mb-3" :closable="false">
               Este producto se controla por lotes: registrá exactamente los rollos A, B y C.
             </Message>
-            <div v-if="selectedProduct.colores.length" class="field col-12 md:col-4">
+            <div v-if="selectedProduct.colores.length" class="field col-12 md:col-6">
               <label>Color</label>
               <Select v-model="form.color" :options="selectedProduct.colores" required size="small" />
             </div>
-            <div class="lot-roll-grid">
+            <div class="lot-roll-grid col-12">
               <fieldset v-for="rollo in form.rollos" :key="rollo.posicion">
                 <legend>Rollo {{ rollo.posicion }}</legend>
                 <div class="field">
@@ -470,15 +469,15 @@ onMounted(load)
                 </div>
                 <div class="field">
                   <label>Cantidad (m²)</label>
-                  <InputNumber v-model="rollo.cantidadM2" :min="0.01" :min-fraction-digits="2" :max-fraction-digits="2" required />
+                  <InputNumber v-model="rollo.cantidadM2" :min="0.01" :min-fraction-digits="2" :max-fraction-digits="2" required size="small" />
                 </div>
               </fieldset>
             </div>
-            <strong class="lot-total">Total del lote: {{ meters(form.rollos.reduce((sum, rollo) => sum + Number(rollo.cantidadM2 || 0), 0)) }}</strong>
+            <strong class="lot-total col-12">Total del lote: {{ meters(form.rollos.reduce((sum, rollo) => sum + Number(rollo.cantidadM2 || 0), 0)) }}</strong>
           </template>
-          <div v-else class="field col-12 md:col-4">
+          <div v-else class="field col-12 md:col-6">
             <label>Cantidad (m²)</label>
-            <InputNumber v-model="form.cantidadM2" :min="0.01" :min-fraction-digits="2" :max-fraction-digits="2" required />
+            <InputNumber v-model="form.cantidadM2" :min="0.01" :min-fraction-digits="2" :max-fraction-digits="2" required size="small" />
           </div>
           <div class="field col-12">
             <label>Observaciones</label>
@@ -490,6 +489,7 @@ onMounted(load)
               :placeholder="formMode === 'ajuste' ? 'Motivo obligatorio del ajuste' : 'Ej.: recepción de rollos del proveedor'"
               auto-resize
             />
+          </div>
           </div>
         </section>
 
@@ -741,3 +741,9 @@ onMounted(load)
     </Dialog>
   </section>
 </template>
+
+<style scoped>
+.stock-entry-grid {
+  column-gap: 0;
+}
+</style>
