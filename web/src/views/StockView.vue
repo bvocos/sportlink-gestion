@@ -18,8 +18,8 @@ import { pluralize } from '@/shared/formatters'
 import { TABLE_ROWS, TABLE_ROWS_OPTIONS, tableFirst, type DataTablePageEvent } from '@/shared/tablePagination'
 import { isoDate } from '@/shared/dateFilters'
 
-type StockProduct = { tipoCespedId: string; nombre: string; stockActualM2: number; controlPorLotes: boolean; esImportado: boolean; colores: string[]; baldes: any[] }
-type StockDeposito = { id: string; nombre: string; productos: StockProduct[]; permiteRegistrarIngreso: boolean }
+type StockProduct = { tipoCespedId: string; nombre: string; stockActualM2: number; controlPorLotes: boolean; esImportado: boolean; colores: string[]; baldes: any[]; variantes: any[] }
+type StockDeposito = { id: string; nombre: string; usaImportaciones: boolean; productos: StockProduct[]; permiteRegistrarIngreso: boolean }
 type RolloForm = { posicion: 'A' | 'B' | 'C'; codigoBarra: string; cantidadM2: number }
 
 const depositos = ref<StockDeposito[]>([])
@@ -41,6 +41,7 @@ const quickImportVisible = ref(false)
 const quickImport = ref({ codigo: '', numeroDespacho: '', fecha: isoDate(), observaciones: '' })
 const reassignVisible = ref(false)
 const reassign = ref({ depositoId: '', tipoCespedId: '', haciaImportacionId: null as string | null, haciaColor: '', cantidadM2: 0, observaciones: '' })
+const reassignUsesImports = computed(() => depositos.value.find(x => x.id === reassign.value.depositoId)?.usaImportaciones !== false)
 let lastImportacionId: string | null = null
 const expandedLots = ref<Record<string, boolean>>({})
 const lotsByProduct = ref<Record<string, any[]>>({})
@@ -58,7 +59,12 @@ const productosIngreso = computed(() => {
   return formMode.value === 'ajuste' ? products.filter(x => !x.controlPorLotes) : products
 })
 const selectedProduct = computed(() => productosIngreso.value.find(x => x.tipoCespedId === form.value.tipoCespedId))
-const selectedBucket = computed(() => selectedProduct.value?.baldes?.find(x => (x.importacionId ?? null) === (form.value.importacionId ?? null) && (!form.value.importacionId || (x.color ?? null) === (form.value.color || null))))
+const selectedDeposito = computed(() => depositos.value.find(x => x.id === form.value.depositoId))
+const selectedBucket = computed(() => {
+  const buckets = selectedDeposito.value?.usaImportaciones ? selectedProduct.value?.baldes : selectedProduct.value?.variantes
+  return buckets?.find((x: any) => (x.importacionId ?? null) === (form.value.importacionId ?? null) &&
+    (selectedDeposito.value?.usaImportaciones && !form.value.importacionId || (x.color ?? null) === (form.value.color || null)))
+})
 const importOptions = computed(() => formMode.value === 'ajuste' && selectedProduct.value?.baldes?.some(x => !x.importacionId)
   ? [{ id: null, codigo: 'Stock anterior (sin código)' }, ...importaciones.value]
   : importaciones.value)
@@ -97,6 +103,7 @@ async function loadStock() {
 }
 
 async function loadImportaciones() {
+  if (!depositos.value.some(x => x.usaImportaciones)) { importaciones.value = []; return }
   importaciones.value = (await http.get('/importaciones', { params: { page: 1, pageSize: 100 } })).data.items
 }
 async function createQuickImport() {
@@ -112,7 +119,11 @@ function openReassign(depositoId: string, product: StockProduct) {
 }
 async function saveReassign() {
   try {
-    await http.post('/stock/reasignar-importacion', { ...reassign.value, desdeImportacionId: null })
+    const usesImports = depositos.value.find(x => x.id === reassign.value.depositoId)?.usaImportaciones !== false
+    await http.post(usesImports ? '/stock/reasignar-importacion' : '/stock/reasignar-variante', usesImports
+      ? { ...reassign.value, desdeImportacionId: null }
+      : { depositoId: reassign.value.depositoId, tipoCespedId: reassign.value.tipoCespedId,
+          colorDestino: reassign.value.haciaColor, cantidadM2: reassign.value.cantidadM2, observaciones: reassign.value.observaciones })
     reassignVisible.value = false; await Promise.all([loadStock(), loadMovimientos(true)])
   } catch (e) { saveError.value = apiErrorMessage(e, 'No se pudo reasignar el stock.') }
 }
@@ -126,7 +137,7 @@ function ensureIngresoProduct() {
   form.value.rollos = newRolls()
   form.value.importacionId = selectedProduct.value?.esImportado
     ? (importaciones.value.some(x => x.id === lastImportacionId) ? lastImportacionId : null) : null
-  form.value.nuevoStockM2 = Number(selectedProduct.value?.esImportado ? selectedBucket.value?.saldoM2 ?? 0 : selectedProduct.value?.stockActualM2 ?? 0)
+  form.value.nuevoStockM2 = Number(selectedProduct.value?.esImportado || selectedDeposito.value?.usaImportaciones === false ? selectedBucket.value?.saldoM2 ?? 0 : selectedProduct.value?.stockActualM2 ?? 0)
 }
 
 function ensureFilterProduct() {
@@ -410,6 +421,10 @@ onMounted(load)
             <label>Color</label>
             <Select v-model="form.color" :options="selectedProduct.colores" required @change="importChanged" />
           </div>
+          <div v-if="selectedDeposito?.usaImportaciones === false && selectedProduct?.colores.length && !selectedProduct.controlPorLotes" class="field col-12 md:col-6">
+            <label>Variante (color)</label>
+            <Select v-model="form.color" :options="selectedProduct.colores" required @change="importChanged" />
+          </div>
           <template v-if="formMode === 'ajuste'">
             <Message severity="info" class="mb-3" :closable="false">
               Indicá la existencia física real. El sistema registrará automáticamente la diferencia como un movimiento de ajuste.
@@ -417,7 +432,7 @@ onMounted(load)
             <div class="grid formgrid p-fluid inline-form-grid">
               <div class="field col-12 md:col-4">
                 <label>Stock actual</label>
-                <InputNumber :model-value="selectedProduct?.esImportado ? selectedBucket?.saldoM2 ?? 0 : selectedProduct?.stockActualM2 ?? 0" suffix=" m²" disabled />
+                <InputNumber :model-value="selectedProduct?.esImportado || selectedDeposito?.usaImportaciones === false ? selectedBucket?.saldoM2 ?? 0 : selectedProduct?.stockActualM2 ?? 0" suffix=" m²" disabled />
               </div>
               <div class="field col-12 md:col-4">
                 <label>Nuevo stock (m²)</label>
@@ -425,7 +440,7 @@ onMounted(load)
               </div>
               <div class="field col-12 md:col-4">
                 <label>Diferencia</label>
-                <InputNumber :model-value="form.nuevoStockM2 - Number(selectedProduct?.esImportado ? selectedBucket?.saldoM2 ?? 0 : selectedProduct?.stockActualM2 ?? 0)" suffix=" m²" disabled />
+                <InputNumber :model-value="form.nuevoStockM2 - Number(selectedProduct?.esImportado || selectedDeposito?.usaImportaciones === false ? selectedBucket?.saldoM2 ?? 0 : selectedProduct?.stockActualM2 ?? 0)" suffix=" m²" disabled />
               </div>
             </div>
           </template>
@@ -530,7 +545,7 @@ onMounted(load)
                     <b :class="{ negative: data.stockActualM2 < 0 }">{{ meters(data.stockActualM2) }}</b>
                   </template>
                 </Column>
-                <Column header="Importaciones">
+                <Column :header="deposito.usaImportaciones ? 'Importaciones' : 'Variantes'">
                   <template #body="{ data }">
                     <div v-if="data.esImportado" class="flex flex-column gap-1">
                       <small v-for="bucket in data.baldes" :key="`${bucket.importacionId ?? 'anterior'}:${bucket.color ?? ''}`">
@@ -538,6 +553,13 @@ onMounted(load)
                         <AppButton v-if="!bucket.importacionId && bucket.saldoM2 > 0 && auth.can('stock','editar')" text size="small" label="Reasignar a importación" @click="openReassign(deposito.id, data)" />
                       </small>
                       <small v-if="!data.baldes?.length" class="text-color-secondary">Sin saldo</small>
+                    </div>
+                    <div v-else-if="!deposito.usaImportaciones" class="flex flex-column gap-1">
+                      <small v-for="variant in data.variantes" :key="variant.color ?? 'sin-variante'">
+                        {{ variant.color || 'Sin variante (stock anterior)' }}: <b>{{ meters(variant.saldoM2) }}</b>
+                        <AppButton v-if="variant.sinVariante && variant.saldoM2 > 0 && auth.can('stock','editar')" text size="small" label="Asignar variante" @click="openReassign(deposito.id, data)" />
+                      </small>
+                      <small v-if="!data.variantes?.length" class="text-color-secondary">Sin saldo</small>
                     </div>
                     <span v-else class="text-color-secondary">—</span>
                   </template>
@@ -715,7 +737,7 @@ onMounted(load)
       <form class="p-fluid" @submit.prevent="createQuickImport"><div class="field"><label>Código</label><InputText v-model="quickImport.codigo" maxlength="50" required /></div><div class="field"><label>N° despacho</label><InputText v-model="quickImport.numeroDespacho" /></div><div class="field"><label>Fecha</label><AppDatePicker v-model="quickImport.fecha" required /></div><div class="field"><label>Observaciones</label><Textarea v-model="quickImport.observaciones" /></div><AppButton type="submit" label="Crear y seleccionar" /></form>
     </Dialog>
     <Dialog v-model:visible="reassignVisible" modal header="Reasignar stock anterior" :style="{ width: '34rem', maxWidth: '95vw' }">
-      <form class="p-fluid" @submit.prevent="saveReassign"><div class="field"><label>Importación destino</label><Select v-model="reassign.haciaImportacionId" :options="importaciones" option-label="codigo" option-value="id" filter required /></div><div v-if="depositos.flatMap(x => x.productos).find(x => x.tipoCespedId === reassign.tipoCespedId)?.colores.length" class="field"><label>Color destino</label><Select v-model="reassign.haciaColor" :options="depositos.flatMap(x => x.productos).find(x => x.tipoCespedId === reassign.tipoCespedId)?.colores" required /></div><div class="field"><label>Cantidad m²</label><InputNumber v-model="reassign.cantidadM2" :min="0.01" required /></div><div class="field"><label>Observaciones</label><Textarea v-model="reassign.observaciones" /></div><AppButton type="submit" label="Reasignar" /></form>
+      <form class="p-fluid" @submit.prevent="saveReassign"><div v-if="reassignUsesImports" class="field"><label>Importación destino</label><Select v-model="reassign.haciaImportacionId" :options="importaciones" option-label="codigo" option-value="id" filter required /></div><div v-if="depositos.flatMap(x => x.productos).find(x => x.tipoCespedId === reassign.tipoCespedId)?.colores.length" class="field"><label>Color destino</label><Select v-model="reassign.haciaColor" :options="depositos.flatMap(x => x.productos).find(x => x.tipoCespedId === reassign.tipoCespedId)?.colores" required /></div><div class="field"><label>Cantidad m²</label><InputNumber v-model="reassign.cantidadM2" :min="0.01" required /></div><div class="field"><label>Observaciones</label><Textarea v-model="reassign.observaciones" /></div><AppButton type="submit" label="Reasignar" /></form>
     </Dialog>
   </section>
 </template>

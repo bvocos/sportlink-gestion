@@ -30,7 +30,7 @@ const isHistorical = (x: any) => String(x.id).toLowerCase() === historicalSucurs
 const blank = () => ({ nombre: '', nombreDeposito: '', depositoPropioId: null as string | null,
   razonSocial: '', cuit: '', condicionIva: null as string | null, domicilioFiscal: '',
   localidad: '', telefono: '', email: '', inicioActividades: '', ingresosBrutos: '',
-  puntoVentaAfip: null as number | null, activo: true, tieneLogo: false })
+  puntoVentaAfip: null as number | null, activo: true, tieneLogo: false, usaImportaciones: true })
 const form = ref(blank())
 
 async function load() {
@@ -264,6 +264,13 @@ onBeforeUnmount(releaseLogoPreview)
           <div class="toggle-activo mt-3">
             <ToggleSwitch v-model="form.activo" input-id="sucursal-activo" />
             <label for="sucursal-activo">Sucursal activa</label>
+          </div>
+          <div class="toggle-activo mt-3">
+            <ToggleSwitch v-model="form.usaImportaciones" input-id="sucursal-importaciones" />
+            <div>
+              <label for="sucursal-importaciones">Esta sucursal trabaja con importaciones</label>
+              <small class="block text-color-secondary">Si la desmarcás, el stock se carga solo desde Stock, por producto y variante, y se oculta el módulo Importaciones.</small>
+            </div>
           </div>
         </section>
 

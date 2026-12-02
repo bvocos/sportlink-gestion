@@ -18,6 +18,7 @@ import { formatCurrency as money } from '@/shared/formatters'
 import ClienteAutocomplete from '@/shared/components/ClienteAutocomplete.vue'
 import NuevoClienteForm from '@/shared/components/NuevoClienteForm.vue'
 import { auth } from '@/auth'
+import { branchContext } from '@/branchContext'
 import { importeEnPesos, validarCotizacion, type MonedaCaja } from '@/monedaCaja'
 import { isoDate } from '@/shared/dateFilters'
 import { entregaAutomatica, equivalenteArs, saldoVenta } from '@/ventaSaldo'
@@ -42,6 +43,7 @@ const currencyOptions = [{ label: 'Dólares', value: 'USD' }, { label: 'Pesos', 
 
 const estados = ['Confirmada', 'Futura', 'Entregada', 'Cancelada']
 const formasPago = ['Contado', 'Transferencia', 'Cheque', 'Cuotas', 'Otros']
+const usaImportaciones = computed(() => branchContext.state.active?.usaImportaciones ?? auth.state.user?.usaImportaciones ?? true)
 
 const line = () => ({ tipoCespedId: '', importacionId: null as string | null, color: '', cantidadM2: 1, precioCompraM2: 0, precioVentaM2: 0, total: 0 })
 const draft = ref(line())
@@ -64,6 +66,15 @@ const productosDisponibles = computed(() => maestros.value.tiposCesped.filter((x
   (x.depositoIds?.length ? x.depositoIds : [x.depositoId]).includes(form.value.depositoId)))
 
 function product(row: any) { return productosDisponibles.value.find((x: any) => x.id === row.tipoCespedId) }
+function disponible(row: any) {
+  if (usaImportaciones.value && product(row)?.esImportado) {
+    return Number((importacionOptions.value[importKey(row)] ?? []).find(x => x.importacionId === row.importacionId)?.saldoM2 ?? 0)
+  }
+  const stockProduct = depositos.value.find(x => x.id === form.value.depositoId)?.productos
+    ?.find((x: any) => x.tipoCespedId === row.tipoCespedId)
+  if (!product(row)?.colores?.length) return Number(stockProduct?.stockActualM2 ?? 0)
+  return Number(stockProduct?.variantes?.find((x: any) => (x.color ?? '') === (row.color ?? ''))?.saldoM2 ?? 0)
+}
 async function selectProduct(row: any) {
   const p = product(row)
   if (!p) return
@@ -71,7 +82,7 @@ async function selectProduct(row: any) {
   row.precioVentaM2 = p.precioVentaM2
   row.color = p.colores?.length === 1 ? p.colores[0] : ''
   row.importacionId = null
-  if (p.esImportado) await colorChanged(row)
+  if (p.esImportado && usaImportaciones.value) await colorChanged(row)
   recalculate(row)
 }
 function importKey(row: any) { return `${row.tipoCespedId}:${row.color ?? ''}` }
@@ -83,7 +94,7 @@ async function loadImportOptions(tipoCespedId: string, color?: string | null) {
 }
 async function colorChanged(row: any) {
   row.importacionId = null
-  if (!product(row)?.esImportado) return
+  if (!product(row)?.esImportado || !usaImportaciones.value) return
   const data = await loadImportOptions(row.tipoCespedId, row.color)
   if (data.length) row.importacionId = data[0].importacionId
 }
@@ -93,9 +104,13 @@ function saveLine() {
     error.value = 'Completá todos los datos del producto antes de agregarlo.'
     return
   }
-  if (product(draft.value)?.esImportado && !(importacionOptions.value[importKey(draft.value)] ?? [])
+  if (usaImportaciones.value && product(draft.value)?.esImportado && !(importacionOptions.value[importKey(draft.value)] ?? [])
     .some(x => (x.importacionId ?? null) === (draft.value.importacionId ?? null))) {
     error.value = 'Seleccioná el código de importación del producto.'
+    return
+  }
+  if (draft.value.cantidadM2 > disponible(draft.value)) {
+    error.value = `Stock insuficiente para la variante seleccionada. Disponible: ${disponible(draft.value)} m².`
     return
   }
   if (editingLine.value === null) form.value.lineas.push({ ...draft.value })
@@ -148,7 +163,7 @@ async function load() {
         estado: v.estado, fechaEntregaEstimada: v.fechaEntregaEstimada, costoEnvio: v.costoEnvio,
         otrosCostos: v.otrosCostos, alicuotaIvaId: v.alicuotaIvaId, observaciones: v.observaciones ?? '',
       }
-      await Promise.all(form.value.lineas.filter(row => product(row)?.esImportado)
+      await Promise.all(form.value.lineas.filter(row => usaImportaciones.value && product(row)?.esImportado)
         .map(row => loadImportOptions(row.tipoCespedId, row.color)))
       showProductEntry.value = false
     }
@@ -287,8 +302,9 @@ function markDeliveryEdited() { entregaModificada.value = true }
                 <Select v-if="product(draft)?.colores?.length" v-model="draft.color" :options="product(draft).colores"
                   placeholder="Seleccionar" size="small" @change="colorChanged(draft)" />
                 <InputText v-else model-value="Sin variantes" disabled size="small" />
+                <small v-if="draft.tipoCespedId" class="text-color-secondary">Disponible: {{ disponible(draft) }} m²</small>
               </div>
-              <div v-if="product(draft)?.esImportado" class="field col-12 md:col-4">
+              <div v-if="usaImportaciones && product(draft)?.esImportado" class="field col-12 md:col-4">
                 <label>Código de importación</label>
                 <Select v-model="draft.importacionId" :options="importacionOptions[importKey(draft)] ?? []"
                   option-label="opcion" option-value="importacionId" placeholder="Seleccionar código" required size="small" />

@@ -148,6 +148,20 @@ public sealed class StockRulesTests
     }
 
     [Fact]
+    public void Lote_sin_importaciones_conserva_el_color_en_el_movimiento()
+    {
+        var request = new IngresoLoteRequest(Guid.NewGuid(), Guid.NewGuid(), "Azul", [
+            new('A', "VAR-001-A", 10m), new('B', "VAR-001-B", 11m), new('C', "VAR-001-C", 12m)
+        ], null);
+
+        var (_, movimiento) = StockEndpoints.CreateLotRegistration(request, "tester", DateTime.UtcNow,
+            usaImportaciones: false);
+
+        Assert.Null(movimiento.ImportacionId);
+        Assert.Equal("Azul", movimiento.Color);
+    }
+
+    [Fact]
     public void Venta_rechaza_un_lote_ya_vendido()
     {
         var depositoId = Guid.NewGuid();

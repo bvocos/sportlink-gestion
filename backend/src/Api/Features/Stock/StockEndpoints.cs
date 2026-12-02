@@ -14,6 +14,8 @@ public record RolloLoteRequest(char Posicion, string CodigoBarra, decimal Cantid
 public record IngresoLoteRequest(Guid DepositoId, Guid TipoCespedId, string? Color, IReadOnlyList<RolloLoteRequest>? Rollos, string? Observaciones, Guid? ImportacionId = null);
 public record ReasignarImportacionRequest(Guid DepositoId, Guid TipoCespedId, Guid? DesdeImportacionId,
     Guid? HaciaImportacionId, decimal CantidadM2, string? Observaciones, string? DesdeColor = null, string? HaciaColor = null);
+public record ReasignarVarianteRequest(Guid DepositoId, Guid TipoCespedId, string ColorDestino,
+    decimal CantidadM2, string? Observaciones);
 internal record StockAuthorizationFailure(int StatusCode, string Message);
 
 public static class StockEndpoints
@@ -29,6 +31,7 @@ public static class StockEndpoints
         group.MapPost("/lotes", RegisterLote).RequirePermiso("stock", "crear");
         group.MapPost("/ajustes", RegisterAjuste).RequirePermiso("stock", "editar");
         group.MapPost("/reasignar-importacion", ReasignarImportacion).RequirePermiso("stock", "editar");
+        group.MapPost("/reasignar-variante", ReasignarVariante).RequirePermiso("stock", "editar");
         group.MapGet("/lotes", GetLotes).RequirePermiso("stock", "ver");
         group.MapGet("/lotes/buscar-por-codigo", SearchByBarcode).RequirePermiso("stock", "ver");
     }
@@ -84,11 +87,11 @@ public static class StockEndpoints
         return errors;
     }
 
-    internal static (LoteStock Lote, MovimientoStock Movimiento) CreateLotRegistration(IngresoLoteRequest request, string user, DateTime now)
+    internal static (LoteStock Lote, MovimientoStock Movimiento) CreateLotRegistration(IngresoLoteRequest request, string user, DateTime now, bool usaImportaciones = true)
     {
         var rolls = request.Rollos!.Select(x => new Rollo { Posicion = char.ToUpperInvariant(x.Posicion), CodigoBarra = x.CodigoBarra.Trim(), CantidadM2 = x.CantidadM2 }).OrderBy(x => x.Posicion).ToList();
         var lot = new LoteStock { DepositoId = request.DepositoId, TipoCespedId = request.TipoCespedId, ImportacionId = request.ImportacionId, Color = string.IsNullOrWhiteSpace(request.Color) ? null : request.Color.Trim(), FechaIngreso = now, Usuario = user, Observaciones = string.IsNullOrWhiteSpace(request.Observaciones) ? null : request.Observaciones.Trim(), Estado = EstadoLoteStock.Disponible, Rollos = rolls };
-        var movement = new MovimientoStock { DepositoId = request.DepositoId, TipoCespedId = request.TipoCespedId, ImportacionId = request.ImportacionId, Color = request.ImportacionId.HasValue ? lot.Color : null, Tipo = TipoMovimientoStock.Ingreso, CantidadM2 = rolls.Sum(x => x.CantidadM2), Fecha = now, Usuario = user, Observaciones = lot.Observaciones };
+        var movement = new MovimientoStock { DepositoId = request.DepositoId, TipoCespedId = request.TipoCespedId, ImportacionId = request.ImportacionId, Color = request.ImportacionId.HasValue || !usaImportaciones ? lot.Color : null, Tipo = TipoMovimientoStock.Ingreso, CantidadM2 = rolls.Sum(x => x.CantidadM2), Fecha = now, Usuario = user, Observaciones = lot.Observaciones };
         return (lot, movement);
     }
 
@@ -125,17 +128,27 @@ public static class StockEndpoints
         var depositQuery = VisibleDepositQuery(db.Depositos.AsNoTracking().Where(x => x.Activo), currentUser, ownDepositId);
         var deposits = await depositQuery.OrderBy(x => x.Nombre).Select(x => new
         {
-            x.Id, x.Nombre,
+            x.Id, x.Nombre, usaImportaciones = x.SucursalId == null || x.Sucursal!.UsaImportaciones,
             productos = db.TiposCesped.AsNoTracking().Where(p => (p.DepositoId == x.Id || p.Depositos.Any(d => d.DepositoId == x.Id)) && p.Activo).OrderBy(p => p.Nombre).Select(p => new
             {
                 tipoCespedId = p.Id, nombre = p.Nombre, p.ControlPorLotes, p.EsImportado, p.ColoresJson,
                 stockActualM2 = db.MovimientosStock.Where(m => m.DepositoId == x.Id && m.TipoCespedId == p.Id).Sum(m => (decimal?)(m.Tipo == TipoMovimientoStock.SalidaPorVenta || m.Tipo == TipoMovimientoStock.AjusteSalida ? -m.CantidadM2 : m.CantidadM2)) ?? 0m,
                 baldes = db.MovimientosStock.Where(m => m.DepositoId == x.Id && m.TipoCespedId == p.Id)
                     .GroupBy(m => new { m.ImportacionId, m.Color, Codigo = m.Importacion != null ? m.Importacion.Codigo : null })
-                    .Select(g => new { g.Key.ImportacionId, g.Key.Color, g.Key.Codigo, saldoM2 = g.Sum(m => m.Tipo == TipoMovimientoStock.SalidaPorVenta || m.Tipo == TipoMovimientoStock.AjusteSalida ? -m.CantidadM2 : m.CantidadM2) }).Where(g => g.saldoM2 != 0).ToList()
+                    .Select(g => new { g.Key.ImportacionId, g.Key.Color, g.Key.Codigo, saldoM2 = g.Sum(m => m.Tipo == TipoMovimientoStock.SalidaPorVenta || m.Tipo == TipoMovimientoStock.AjusteSalida ? -m.CantidadM2 : m.CantidadM2) }).Where(g => g.saldoM2 != 0).ToList(),
+                variantes = db.MovimientosStock.Where(m => m.DepositoId == x.Id && m.TipoCespedId == p.Id)
+                    .GroupBy(m => m.Color)
+                    .Select(g => new { Color = g.Key, saldoM2 = g.Sum(m => m.Tipo == TipoMovimientoStock.SalidaPorVenta || m.Tipo == TipoMovimientoStock.AjusteSalida ? -m.CantidadM2 : m.CantidadM2) })
+                    .Where(g => g.saldoM2 != 0).ToList()
             }).ToList()
         }).ToListAsync(ct);
-        return Results.Ok(deposits.Select(x => new { x.Id, x.Nombre, productos = x.productos.Select(p => new { p.tipoCespedId, p.nombre, p.ControlPorLotes, p.EsImportado, colores = DeserializeColors(p.ColoresJson), p.stockActualM2, baldes = p.EsImportado ? p.baldes : [] }), permiteRegistrarIngreso = true }));
+        return Results.Ok(deposits.Select(x => new { x.Id, x.Nombre, x.usaImportaciones, productos = x.productos.Select(p => new {
+            p.tipoCespedId, p.nombre, p.ControlPorLotes, esImportado = p.EsImportado && x.usaImportaciones,
+            colores = DeserializeColors(p.ColoresJson), p.stockActualM2,
+            baldes = p.EsImportado && x.usaImportaciones ? p.baldes : [],
+            variantes = !x.usaImportaciones ? p.variantes
+                .Select(b => new { b.Color, b.saldoM2, sinVariante = b.Color == null }).ToArray() : []
+        }), permiteRegistrarIngreso = true }));
     }
 
     private static async Task<IResult> GetMovimientos(Guid? depositoId, Guid? tipoCespedId, DateTime? desde, DateTime? hasta, int page, int pageSize, ClaimsPrincipal currentUser, AppDbContext db, CancellationToken ct)
@@ -165,9 +178,10 @@ public static class StockEndpoints
         if (product.ControlPorLotes) return Results.ValidationProblem(new Dictionary<string, string[]> { ["tipoCespedId"] = ["Este producto se controla por lotes. Usá el ingreso por lote con sus tres rollos."] });
         if (!await SucursalDepositoService.CanUseDeposit(currentUser, db, request.DepositoId, ct))
             return Results.Problem(statusCode: 403, title: "Acceso denegado", detail: RestrictedDepositMessage);
-        var importError = await ValidateImportacion(product, request.ImportacionId, db, ct);
+        var usaImportaciones = await SucursalConfigService.UsaImportaciones(db, request.DepositoId, ct);
+        var importError = await ValidateImportacion(product, request.ImportacionId, usaImportaciones, db, ct);
         if (importError is not null) return importError;
-        var (color, colorError) = NormalizeBucketColor(product, request.ImportacionId, request.Color);
+        var (color, colorError) = NormalizeBucketColor(product, request.ImportacionId, request.Color, usaImportaciones);
         if (colorError is not null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["color"] = [colorError] });
         var movement = new MovimientoStock { DepositoId = deposit.Id, TipoCespedId = product.Id, ImportacionId = request.ImportacionId, Color = color, Tipo = TipoMovimientoStock.Ingreso, CantidadM2 = request.CantidadM2, Fecha = DateTime.UtcNow, Usuario = UserName(currentUser), Observaciones = string.IsNullOrWhiteSpace(observations) ? null : observations };
         db.MovimientosStock.Add(movement); await db.SaveChangesAsync(ct);
@@ -192,9 +206,10 @@ public static class StockEndpoints
         if (!await SucursalDepositoService.CanUseDeposit(currentUser, db, request.DepositoId, ct))
             return Results.Problem(statusCode: 403, title: "Acceso denegado", detail: RestrictedDepositMessage);
 
-        var importError = await ValidateImportacion(product, request.ImportacionId, db, ct, allowNullBucket: true);
+        var usaImportaciones = await SucursalConfigService.UsaImportaciones(db, request.DepositoId, ct);
+        var importError = await ValidateImportacion(product, request.ImportacionId, usaImportaciones, db, ct, allowNullBucket: true);
         if (importError is not null) return importError;
-        var (color, colorError) = NormalizeBucketColor(product, request.ImportacionId, request.Color);
+        var (color, colorError) = NormalizeBucketColor(product, request.ImportacionId, request.Color, usaImportaciones);
         if (colorError is not null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["color"] = [colorError] });
 
         var strategy = db.Database.CreateExecutionStrategy();
@@ -207,11 +222,14 @@ public static class StockEndpoints
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             currentStock = await db.MovimientosStock
                 .Where(x => x.DepositoId == request.DepositoId && x.TipoCespedId == request.TipoCespedId &&
-                    (!product.EsImportado || (x.ImportacionId == request.ImportacionId && (!request.ImportacionId.HasValue || x.Color == color))))
+                    (usaImportaciones && product.EsImportado
+                        ? x.ImportacionId == request.ImportacionId && (!request.ImportacionId.HasValue || x.Color == color)
+                        : x.Color == color))
                 .SumAsync(x => (decimal?)(x.Tipo == TipoMovimientoStock.SalidaPorVenta || x.Tipo == TipoMovimientoStock.AjusteSalida ? -x.CantidadM2 : x.CantidadM2), ct) ?? 0m;
             movement = CreateAdjustment(request.DepositoId, request.TipoCespedId, currentStock,
                 request.NuevoStockM2, UserName(currentUser), observations!, DateTime.UtcNow,
-                product.EsImportado ? request.ImportacionId : null, product.EsImportado ? color : null);
+                usaImportaciones && product.EsImportado ? request.ImportacionId : null,
+                usaImportaciones && product.EsImportado || !usaImportaciones ? color : null);
             if (movement is null) return;
             db.MovimientosStock.Add(movement);
             await db.SaveChangesAsync(ct);
@@ -244,12 +262,13 @@ public static class StockEndpoints
         if (colors.Length > 0 && (string.IsNullOrWhiteSpace(color) || !colors.Contains(color, StringComparer.OrdinalIgnoreCase))) return Results.ValidationProblem(new Dictionary<string, string[]> { ["color"] = ["Seleccioná uno de los colores configurados para el producto."] });
         if (!await SucursalDepositoService.CanUseDeposit(currentUser, db, request.DepositoId, ct))
             return Results.Problem(statusCode: 403, title: "Acceso denegado", detail: RestrictedDepositMessage);
-        var importError = await ValidateImportacion(product, request.ImportacionId, db, ct);
+        var usaImportaciones = await SucursalConfigService.UsaImportaciones(db, request.DepositoId, ct);
+        var importError = await ValidateImportacion(product, request.ImportacionId, usaImportaciones, db, ct);
         if (importError is not null) return importError;
         var codes = request.Rollos!.Select(x => x.CodigoBarra.Trim()).ToArray();
         var existingCodes = await db.Rollos.Where(x => codes.Contains(x.CodigoBarra)).Select(x => x.CodigoBarra).ToListAsync(ct);
         if (HasPreviouslyUsedBarcode(codes, existingCodes)) return Results.Conflict(new { message = "Uno o más códigos de barra ya están registrados en otro lote." });
-        var registration = CreateLotRegistration(request, UserName(currentUser), DateTime.UtcNow);
+        var registration = CreateLotRegistration(request, UserName(currentUser), DateTime.UtcNow, usaImportaciones);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         db.LotesStock.Add(registration.Lote); db.MovimientosStock.Add(registration.Movimiento);
         try { await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct); }
@@ -257,9 +276,12 @@ public static class StockEndpoints
         return Results.Created($"/api/stock/lotes/{registration.Lote.Id}", LotDto(registration.Lote, deposit.Nombre, product.Nombre));
     }
 
-    private static async Task<IResult?> ValidateImportacion(TipoCesped product, Guid? importacionId, AppDbContext db, CancellationToken ct,
+    private static async Task<IResult?> ValidateImportacion(TipoCesped product, Guid? importacionId, bool usaImportaciones, AppDbContext db, CancellationToken ct,
         bool allowNullBucket = false)
     {
+        if (!usaImportaciones && importacionId.HasValue)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["importacionId"] = [SucursalConfigService.ImportacionesDeshabilitadas] });
+        if (!usaImportaciones) return null;
         if (product.EsImportado && !importacionId.HasValue && !allowNullBucket)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["importacionId"] = ["Seleccioná el código de importación."] });
         if (!product.EsImportado && importacionId.HasValue)
@@ -274,6 +296,8 @@ public static class StockEndpoints
     {
         if (request.CantidadM2 <= 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["cantidadM2"] = ["La cantidad debe ser mayor que cero."] });
         if (!await SucursalDepositoService.CanUseDeposit(user, db, request.DepositoId, ct)) return Results.NotFound();
+        if (!await SucursalConfigService.UsaImportaciones(db, request.DepositoId, ct))
+            return Results.Conflict(new { message = SucursalConfigService.ImportacionesDeshabilitadas });
         var product = await db.TiposCesped.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.TipoCespedId && x.EsImportado && (x.DepositoId == request.DepositoId || x.Depositos.Any(d => d.DepositoId == request.DepositoId)), ct);
         if (product is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["tipoCespedId"] = ["Seleccioná un producto importado del depósito."] });
         foreach (var id in new[] { request.DesdeImportacionId, request.HaciaImportacionId }.Where(x => x.HasValue))
@@ -308,6 +332,47 @@ public static class StockEndpoints
         return Results.Created("/api/stock/movimientos", new { salidaId = output!.Id, ingresoId = input!.Id });
     }
 
+    private static async Task<IResult> ReasignarVariante(ReasignarVarianteRequest request,
+        ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+    {
+        if (request.CantidadM2 <= 0)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["cantidadM2"] = ["La cantidad debe ser mayor que cero."] });
+        if (!await SucursalDepositoService.CanUseDeposit(user, db, request.DepositoId, ct)) return Results.NotFound();
+        if (await SucursalConfigService.UsaImportaciones(db, request.DepositoId, ct))
+            return Results.Conflict(new { message = "La reasignación por variante sólo está disponible en sucursales sin importaciones." });
+        var product = await db.TiposCesped.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.TipoCespedId &&
+            (x.DepositoId == request.DepositoId || x.Depositos.Any(d => d.DepositoId == request.DepositoId)), ct);
+        if (product is null) return Results.NotFound();
+        var (color, colorError) = NormalizeBucketColor(product, null, request.ColorDestino, false);
+        if (colorError is not null)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["colorDestino"] = [colorError] });
+        if (color is null)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["colorDestino"] = ["El producto no tiene variantes configuradas."] });
+
+        var strategy = db.Database.CreateExecutionStrategy();
+        var attempt = 0; MovimientoStock? output = null, input = null; var insufficient = false;
+        await strategy.ExecuteAsync(async () =>
+        {
+            if (attempt++ > 0) db.ChangeTracker.Clear();
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var sourceBalance = await db.MovimientosStock.Where(x => x.DepositoId == request.DepositoId &&
+                x.TipoCespedId == request.TipoCespedId && x.Color == null)
+                .SumAsync(x => (decimal?)(x.Tipo == TipoMovimientoStock.SalidaPorVenta || x.Tipo == TipoMovimientoStock.AjusteSalida
+                    ? -x.CantidadM2 : x.CantidadM2), ct) ?? 0m;
+            if (sourceBalance < request.CantidadM2) { insufficient = true; return; }
+            insufficient = false;
+            var now = DateTime.UtcNow; var actor = UserName(user);
+            var note = "Asignación de stock anterior a variante" + (string.IsNullOrWhiteSpace(request.Observaciones) ? "" : $": {request.Observaciones.Trim()}");
+            output = new MovimientoStock { DepositoId = request.DepositoId, TipoCespedId = request.TipoCespedId,
+                Tipo = TipoMovimientoStock.AjusteSalida, CantidadM2 = request.CantidadM2, Fecha = now, Usuario = actor, Observaciones = note };
+            input = new MovimientoStock { DepositoId = request.DepositoId, TipoCespedId = request.TipoCespedId,
+                Color = color, Tipo = TipoMovimientoStock.Ajuste, CantidadM2 = request.CantidadM2, Fecha = now, Usuario = actor, Observaciones = note };
+            db.AddRange(output, input); await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct);
+        });
+        if (insufficient) return Results.Conflict(new { message = "La cantidad supera el saldo sin variante disponible." });
+        return Results.Created("/api/stock/movimientos", new { salidaId = output!.Id, ingresoId = input!.Id });
+    }
+
     private static async Task<IResult> GetLotes(Guid? depositoId, Guid? tipoCespedId, EstadoLoteStock? estado, ClaimsPrincipal currentUser, AppDbContext db, CancellationToken ct)
     {
         var ownDepositId = await SucursalDepositoService.GetOwnDepositId(currentUser, db, ct);
@@ -334,9 +399,9 @@ public static class StockEndpoints
 
     private static object LotDto(LoteStock lot, string depositName, string productName) => new { lot.Id, lot.DepositoId, depositoNombre = depositName, lot.TipoCespedId, tipoCespedNombre = productName, lot.Color, lot.FechaIngreso, lot.Usuario, lot.Observaciones, lot.VentaId, lot.Estado, cantidadM2 = lot.Rollos.Sum(x => x.CantidadM2), rollos = lot.Rollos.OrderBy(x => x.Posicion).Select(x => new { x.Id, x.Posicion, x.CodigoBarra, x.CantidadM2 }) };
     private static string[] DeserializeColors(string json) => JsonSerializer.Deserialize<string[]>(json) ?? [];
-    private static (string? Color, string? Error) NormalizeBucketColor(TipoCesped product, Guid? importacionId, string? requested)
+    private static (string? Color, string? Error) NormalizeBucketColor(TipoCesped product, Guid? importacionId, string? requested, bool usaImportaciones = true)
     {
-        if (!product.EsImportado || !importacionId.HasValue) return (null, null);
+        if (usaImportaciones && (!product.EsImportado || !importacionId.HasValue)) return (null, null);
         var colors = DeserializeColors(product.ColoresJson);
         if (colors.Length == 0) return (null, null);
         var color = colors.FirstOrDefault(x => string.Equals(x, requested?.Trim(), StringComparison.OrdinalIgnoreCase));

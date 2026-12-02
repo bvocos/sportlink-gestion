@@ -26,7 +26,7 @@ public static class AuthEndpoints
             await context.SignOutAsync();
             return Results.NoContent();
         });
-        auth.MapGet("/me", (ClaimsPrincipal user) => Results.Ok(Current(user)));
+        auth.MapGet("/me", Current);
         auth.MapPost("/cambiar-password", CambiarPassword);
 
         var users = app.MapGroup("/api/usuarios").WithTags("Usuarios").RequireAuthorization("Administrador");
@@ -36,17 +36,25 @@ public static class AuthEndpoints
         users.MapDelete("/{id:guid}", Delete);
     }
 
-    private static object Current(ClaimsPrincipal user) => new
+    private static async Task<IResult> Current(ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
     {
+        var sucursalId = Guid.TryParse(user.FindFirstValue("sucursal_id"), out var parsedSucursalId) ? parsedSucursalId : (Guid?)null;
+        var usaImportaciones = sucursalId.HasValue
+            ? await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId.Value).Select(x => (bool?)x.UsaImportaciones).SingleOrDefaultAsync(ct) ?? true
+            : true;
+        return Results.Ok(new
+        {
         id = user.FindFirstValue(ClaimTypes.NameIdentifier),
         nombre = user.Identity?.Name,
         usuario = user.FindFirstValue("usuario"),
         rol = user.FindFirstValue(ClaimTypes.Role),
         permisos = PermisosMatriz.DesdeClaims(user),
         debeCambiarPassword = user.HasClaim("cambiar_password", "true"),
-        sucursalId = Guid.TryParse(user.FindFirstValue("sucursal_id"), out var parsedSucursalId) ? parsedSucursalId : (Guid?)null,
-        sucursalNombre = user.FindFirstValue("sucursal_nombre")
-    };
+        sucursalId,
+        sucursalNombre = user.FindFirstValue("sucursal_nombre"),
+        usaImportaciones
+        });
+    }
 
     internal static string[] ReadPermissions(Usuario user, ILogger logger)
     {
@@ -145,7 +153,7 @@ public static class AuthEndpoints
         await db.SaveChangesAsync(ct);
         var principal = BuildPrincipal(user, loggerFactory.CreateLogger("Api.Features.Auth.Permissions"));
         await SignIn(context, principal);
-        return Results.Ok(Current(principal));
+        return await Current(principal, db, ct);
     }
 
     private static async Task<IResult> CambiarPassword(CambiarPasswordRequest request, ClaimsPrincipal current,
@@ -172,7 +180,7 @@ public static class AuthEndpoints
         await db.SaveChangesAsync(ct);
         var principal = BuildPrincipal(user, loggerFactory.CreateLogger("Api.Features.Auth.Permissions"));
         await SignIn(context, principal);
-        return Results.Ok(Current(principal));
+        return await Current(principal, db, ct);
     }
 
     private static async Task<IResult> List(AppDbContext db, CancellationToken ct)

@@ -17,6 +17,7 @@ import { formatCurrency as money } from '@/shared/formatters'
 import { confirmAction, notify } from '@/shared/uiFeedback'
 import { TABLE_ROWS, TABLE_ROWS_OPTIONS } from '@/shared/tablePagination'
 import { auth } from '@/auth'
+import { branchContext } from '@/branchContext'
 
 const items = ref<any[]>([])
 const showForm = ref(false)
@@ -512,7 +513,7 @@ onMounted(load)
 
         <div class="inline-form-footer">
           <div class="flex flex-column gap-2">
-            <div class="flex align-items-center gap-2">
+            <div v-if="branchContext.state.active?.usaImportaciones ?? auth.state.user?.usaImportaciones ?? true" class="flex align-items-center gap-2">
               <ToggleSwitch v-model="form.esImportado" input-id="productoImportado" />
               <label for="productoImportado">Producto importado (lleva código de importación)</label>
             </div>

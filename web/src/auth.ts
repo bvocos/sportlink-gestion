@@ -11,6 +11,7 @@ export interface Session {
   debeCambiarPassword: boolean
   sucursalId: string | null
   sucursalNombre: string | null
+  usaImportaciones?: boolean
 }
 
 export type PermissionMatrix = Record<string, Record<string, boolean> | boolean>

@@ -96,8 +96,9 @@ public sealed class RegistrarVentaHandler(AppDbContext db, IHttpContextAccessor 
             throw new VentaScopeException("El depósito seleccionado no pertenece a la sucursal activa.");
         request = request with { SucursalId = sucursalId };
         request = await VentaService.NormalizeLines(db, request, ct);
+        var usaImportaciones = await SucursalConfigService.UsaImportaciones(db, request.DepositoId, ct);
         await VentaService.ValidateProductsScope(db, request.DepositoId, request.Lineas!, ct);
-        await VentaService.ValidateImportations(db, request.Lineas!, ct);
+        await VentaService.ValidateImportations(db, request.Lineas!, usaImportaciones, ct);
         var (cliente, tipo, alicuota) = await VentaService.GetReferences(db, request, ct);
         request = VentaService.NormalizeColor(request, tipo);
         var strategy = db.Database.CreateExecutionStrategy();
@@ -110,12 +111,12 @@ public sealed class RegistrarVentaHandler(AppDbContext db, IHttpContextAccessor 
             venta.SeguimientoSaldo = request.FormaPago != FormaPago.Cuotas;
             var stockLines = VentaService.StockLines(request);
             if (VentaService.ShouldConsumeStock(request.Estado))
-                await VentaService.ValidateStock(db, request.DepositoId, stockLines, ct);
+                await VentaService.ValidateStock(db, request.DepositoId, stockLines, usaImportaciones, ct);
             db.Ventas.Add(venta);
             VentaService.CreateInstallments(venta, request);
             if (VentaService.ShouldConsumeStock(request.Estado))
                 db.MovimientosStock.AddRange(VentaService.CreateStockMovements(venta, stockLines,
-                    currentUser.Identity?.Name ?? currentUser.FindFirstValue("usuario") ?? "sistema"));
+                    currentUser.Identity?.Name ?? currentUser.FindFirstValue("usuario") ?? "sistema", usaImportaciones));
             await db.SaveChangesAsync(ct); // La venta debe existir antes de referenciarla desde Caja.
 
             if (request.MontoEntrega > 0)
@@ -206,7 +207,7 @@ internal static class VentaService
             request.CostoCompraUnitario, request.PrecioUnitario, request.PrecioTotal)];
 
     public static async Task ValidateStock(AppDbContext db, Guid depositoId,
-        IReadOnlyList<VentaLineaCommand> lines, CancellationToken ct)
+        IReadOnlyList<VentaLineaCommand> lines, bool usaImportaciones, CancellationToken ct)
     {
         var productIds = lines.Select(x => x.TipoCespedId).Distinct().ToArray();
         var products = await db.TiposCesped.Where(x => productIds.Contains(x.Id))
@@ -214,20 +215,21 @@ internal static class VentaService
         var normalized = lines.Select(x => new
         {
             Line = x,
-            Color = x.ImportacionId.HasValue && (JsonSerializer.Deserialize<string[]>(products[x.TipoCespedId].ColoresJson) ?? []).Length > 0
+            Color = (x.ImportacionId.HasValue || !usaImportaciones) && (JsonSerializer.Deserialize<string[]>(products[x.TipoCespedId].ColoresJson) ?? []).Length > 0
                 ? x.Color : null
         });
         foreach (var group in normalized.GroupBy(x => new { x.Line.TipoCespedId, x.Line.ImportacionId, x.Color }))
         {
             var requested = group.Sum(x => x.Line.CantidadM2);
-            var available = await db.MovimientosStock.Where(x => x.DepositoId == depositoId && x.TipoCespedId == group.Key.TipoCespedId && x.ImportacionId == group.Key.ImportacionId &&
-                (!group.Key.ImportacionId.HasValue || x.Color == group.Key.Color))
+            var available = await db.MovimientosStock.Where(x => x.DepositoId == depositoId && x.TipoCespedId == group.Key.TipoCespedId &&
+                (usaImportaciones ? x.ImportacionId == group.Key.ImportacionId && (!group.Key.ImportacionId.HasValue || x.Color == group.Key.Color)
+                    : x.Color == group.Key.Color))
                 .SumAsync(x => x.Tipo == TipoMovimientoStock.SalidaPorVenta || x.Tipo == TipoMovimientoStock.AjusteSalida ? -x.CantidadM2 : x.CantidadM2, ct);
             var shortage = StockShortage(available, requested);
             if (shortage <= 0) continue;
             var product = products.GetValueOrDefault(group.Key.TipoCespedId);
             var productName = product?.Nombre ?? group.Key.TipoCespedId.ToString();
-            if (product?.EsImportado == true && !group.Key.ImportacionId.HasValue)
+            if (usaImportaciones && product?.EsImportado == true && !group.Key.ImportacionId.HasValue)
                 throw new KeyNotFoundException($"Indicá el código de importación de {productName}.");
             var importCode = group.Key.ImportacionId.HasValue
                 ? await db.Importaciones.Where(x => x.Id == group.Key.ImportacionId.Value).Select(x => x.Codigo).SingleOrDefaultAsync(ct)
@@ -235,7 +237,10 @@ internal static class VentaService
             throw new StockInsuficienteException(productName, shortage, importCode, group.Key.Color);
         }
     }
-    public static async Task ValidateImportations(AppDbContext db, IReadOnlyCollection<VentaLineaCommand> lines, CancellationToken ct)
+    public static Task ValidateStock(AppDbContext db, Guid depositoId,
+        IReadOnlyList<VentaLineaCommand> lines, CancellationToken ct) =>
+        ValidateStock(db, depositoId, lines, true, ct);
+    public static async Task ValidateImportations(AppDbContext db, IReadOnlyCollection<VentaLineaCommand> lines, bool usaImportaciones, CancellationToken ct)
     {
         var productIds = lines.Select(x => x.TipoCespedId).Distinct().ToArray();
         var products = await db.TiposCesped.Where(x => productIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, ct);
@@ -243,11 +248,15 @@ internal static class VentaService
         var validImports = await db.Importaciones.Where(x => importIds.Contains(x.Id)).Select(x => x.Id).ToListAsync(ct);
         foreach (var line in lines)
         {
+            if (!usaImportaciones && line.ImportacionId.HasValue)
+                throw new KeyNotFoundException(SucursalConfigService.ImportacionesDeshabilitadas);
             var imported = products.GetValueOrDefault(line.TipoCespedId)?.EsImportado == true;
             if (!imported && line.ImportacionId.HasValue) throw new KeyNotFoundException("Un producto no importado no admite código de importación.");
             if (line.ImportacionId.HasValue && !validImports.Contains(line.ImportacionId.Value)) throw new KeyNotFoundException("La importación seleccionada no pertenece a la sucursal activa.");
         }
     }
+    public static Task ValidateImportations(AppDbContext db, IReadOnlyCollection<VentaLineaCommand> lines, CancellationToken ct) =>
+        ValidateImportations(db, lines, true, ct);
     public static async Task<RegistrarVentaCommand> NormalizeLines(AppDbContext db,
         RegistrarVentaCommand request, CancellationToken ct)
     {
@@ -343,11 +352,11 @@ internal static class VentaService
     };
 
     public static IReadOnlyList<MovimientoStock> CreateStockMovements(Venta venta,
-        IReadOnlyList<VentaLineaCommand> lines, string usuario) => lines.Select(line => new MovimientoStock
+        IReadOnlyList<VentaLineaCommand> lines, string usuario, bool usaImportaciones = true) => lines.Select(line => new MovimientoStock
         {
             DepositoId = venta.DepositoId, TipoCespedId = line.TipoCespedId,
             ImportacionId = line.ImportacionId,
-            Color = line.ImportacionId.HasValue ? line.Color : null,
+            Color = line.ImportacionId.HasValue || !usaImportaciones ? line.Color : null,
             Tipo = TipoMovimientoStock.SalidaPorVenta, CantidadM2 = line.CantidadM2,
             Fecha = DateTime.UtcNow, Usuario = usuario, VentaId = venta.Id,
             Observaciones = $"Salida por venta {venta.Id}"
@@ -492,7 +501,10 @@ public static class VentaEndpoints
                 {
                     tipoCespedId = p.Id, nombre = p.Nombre,
                     stockActualM2 = db.MovimientosStock.Where(m => m.DepositoId == x.Id && m.TipoCespedId == p.Id)
-                        .Sum(m => (decimal?)(m.Tipo == TipoMovimientoStock.SalidaPorVenta || m.Tipo == TipoMovimientoStock.AjusteSalida ? -m.CantidadM2 : m.CantidadM2)) ?? 0m
+                        .Sum(m => (decimal?)(m.Tipo == TipoMovimientoStock.SalidaPorVenta || m.Tipo == TipoMovimientoStock.AjusteSalida ? -m.CantidadM2 : m.CantidadM2)) ?? 0m,
+                    variantes = db.MovimientosStock.Where(m => m.DepositoId == x.Id && m.TipoCespedId == p.Id)
+                        .GroupBy(m => m.Color).Select(g => new { color = g.Key,
+                            saldoM2 = g.Sum(m => m.Tipo == TipoMovimientoStock.SalidaPorVenta || m.Tipo == TipoMovimientoStock.AjusteSalida ? -m.CantidadM2 : m.CantidadM2) }).ToList()
                 }).ToList()
             }).ToListAsync(ct)
         };
@@ -507,6 +519,7 @@ public static class VentaEndpoints
 
         // La sucursal y el depósito no se cambian al editar: mover stock requiere un circuito específico.
         request = request with { SucursalId = venta.SucursalId, DepositoId = venta.DepositoId };
+        var usaImportaciones = await SucursalConfigService.UsaImportaciones(db, venta.DepositoId, ct);
 
         try { request = await VentaService.NormalizeLines(db, request, ct); }
         catch (KeyNotFoundException exception)
@@ -518,7 +531,7 @@ public static class VentaEndpoints
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["Lineas"] = [exception.Message] });
         }
-        try { await VentaService.ValidateImportations(db, VentaService.StockLines(request), ct); }
+        try { await VentaService.ValidateImportations(db, VentaService.StockLines(request), usaImportaciones, ct); }
         catch (KeyNotFoundException exception)
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["Lineas"] = [exception.Message] });
@@ -558,7 +571,7 @@ public static class VentaEndpoints
             db.ChangeTracker.Clear();
             request = await VentaService.ResolveControlledLots(db, request, id, id, ct);
             var stockLines = VentaService.StockLines(request);
-            try { if (VentaService.ShouldConsumeStock(request.Estado)) await VentaService.ValidateStock(db, venta.DepositoId, stockLines, ct); }
+            try { if (VentaService.ShouldConsumeStock(request.Estado)) await VentaService.ValidateStock(db, venta.DepositoId, stockLines, usaImportaciones, ct); }
             catch (StockInsuficienteException exception)
             {
                 var bucket = exception.CodigoImportacion is null ? "" : $" en la importación {exception.CodigoImportacion}";
@@ -630,7 +643,7 @@ public static class VentaEndpoints
 
             if (VentaService.ShouldConsumeStock(request.Estado))
                 db.MovimientosStock.AddRange(VentaService.CreateStockMovements(updated, stockLines,
-                    user.Identity?.Name ?? user.FindFirstValue("usuario") ?? "sistema"));
+                    user.Identity?.Name ?? user.FindFirstValue("usuario") ?? "sistema", usaImportaciones));
 
             await db.SaveChangesAsync(ct);
 

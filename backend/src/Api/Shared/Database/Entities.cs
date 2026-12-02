@@ -43,6 +43,7 @@ public sealed class Sucursal : AuditableEntity
     public Guid DepositoPropioId { get; set; }
     public Deposito DepositoPropio { get; set; } = null!;
     public int? PuntoVentaAfip { get; set; }
+    public bool UsaImportaciones { get; set; } = true;
     public bool Activo { get; set; } = true;
     public List<Usuario> Usuarios { get; set; } = [];
     public List<Deposito> Depositos { get; set; } = [];

@@ -20,9 +20,11 @@ public static class ImportacionEndpoints
     public static void MapImportacionEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/importaciones").WithTags("Importaciones");
+        group.AddEndpointFilter(RequireImportacionesActivas);
         group.MapGet("/", List).RequirePermiso("stock", "ver");
         group.MapGet("/saldos", Saldos).RequirePermiso("stock", "ver");
         app.MapGet("/api/ventas/importaciones/saldos", Saldos).WithTags("Importaciones")
+            .AddEndpointFilter(RequireImportacionesActivas)
             .RequirePermiso("ventas", "crear");
         group.MapGet("/{id:guid}", Detail).RequirePermiso("stock", "ver");
         group.MapGet("/{id:guid}/ventas", Sales).RequirePermiso("stock", "ver");
@@ -30,6 +32,22 @@ public static class ImportacionEndpoints
         group.MapPost("/recepcion", Receive).RequirePermiso("stock", "crear");
         group.MapPut("/{id:guid}", Update).RequirePermiso("stock", "editar");
         group.MapDelete("/{id:guid}", Delete).RequirePermiso("stock", "eliminar");
+    }
+
+    private static async ValueTask<object?> RequireImportacionesActivas(EndpointFilterInvocationContext context,
+        EndpointFilterDelegate next)
+    {
+        var user = context.HttpContext.User;
+        var sucursalId = user.SucursalId();
+        if (sucursalId.HasValue)
+        {
+            var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+            var enabled = await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId.Value)
+                .Select(x => (bool?)x.UsaImportaciones).SingleOrDefaultAsync(context.HttpContext.RequestAborted);
+            if (enabled == false)
+                return Results.Conflict(new { message = SucursalConfigService.ImportacionesDeshabilitadas });
+        }
+        return await next(context);
     }
 
     private static async Task<IResult> List(string? buscar, int page, int pageSize, ClaimsPrincipal user,

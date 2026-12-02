@@ -2,14 +2,15 @@ import { reactive } from 'vue'
 
 const STORAGE_KEY = 'active-sucursal'
 const storage = typeof window === 'undefined' ? null : window.localStorage
-const saved = JSON.parse(storage?.getItem(STORAGE_KEY) || 'null') as { id: string; nombre: string } | null
+export type ActiveSucursal = { id: string; nombre: string; usaImportaciones: boolean }
+const saved = JSON.parse(storage?.getItem(STORAGE_KEY) || 'null') as ActiveSucursal | null
 
-const state = reactive<{ active: { id: string; nombre: string } | null; version: number }>({ active: saved, version: 0 })
+const state = reactive<{ active: ActiveSucursal | null; version: number }>({ active: saved, version: 0 })
 
 export const branchContext = {
   state,
-  select(sucursal: { id: string; nombre: string }) {
-    state.active = { id: sucursal.id, nombre: sucursal.nombre }
+  select(sucursal: { id: string; nombre: string; usaImportaciones?: boolean }) {
+    state.active = { id: sucursal.id, nombre: sucursal.nombre, usaImportaciones: sucursal.usaImportaciones !== false }
     storage?.setItem(STORAGE_KEY, JSON.stringify(state.active))
   },
   clear() {

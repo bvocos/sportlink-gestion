@@ -33,6 +33,7 @@ import { http } from './shared/api/httpClient'
 import DolarBlueWidget from './shared/components/DolarBlueWidget.vue'
 import Select from 'primevue/select'
 import { branchContext } from './branchContext'
+import { usaImportacionesActivas } from './sucursalConfig'
 import { registerConfirmHandler, registerToastHandler } from '@/shared/feedbackBridge'
 
 const confirm = useConfirm()
@@ -102,7 +103,8 @@ const allGroups: NavGroup[] = [
 const groups = computed(() => allGroups
   .map(group => ({
     ...group,
-    items: group.items.filter(item => item.admin
+    items: group.items.filter(item => item.to !== '/importaciones' ||
+      usaImportacionesActivas(branchContext.state.active, auth.state.user)).filter(item => item.admin
       ? auth.state.user?.rol === 'Administrador'
       : !item.permission || auth.can(item.permission)),
   }))
@@ -160,8 +162,11 @@ function onKey(event: KeyboardEvent) {
 }
 
 async function loadSucursales() {
-  if (auth.state.user?.rol === 'Administrador')
+  if (auth.state.user?.rol === 'Administrador') {
     sucursales.value = (await http.get('/sucursales')).data.filter((x: any) => x.activo)
+    const refreshed = sucursales.value.find(x => x.id === branchContext.state.active?.id)
+    if (refreshed) branchContext.select(refreshed)
+  }
 }
 
 onMounted(() => {

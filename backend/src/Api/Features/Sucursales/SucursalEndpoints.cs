@@ -12,7 +12,7 @@ public record SucursalRequest(string Nombre, Guid? DepositoPropioId, int? PuntoV
     string? NombreDeposito = null, string? RazonSocial = null, string? Cuit = null,
     string? CondicionIva = null, string? DomicilioFiscal = null, string? Localidad = null,
     string? Telefono = null, string? Email = null, DateOnly? InicioActividades = null,
-    string? IngresosBrutos = null);
+    string? IngresosBrutos = null, bool UsaImportaciones = true);
 public record EstadoMaestroRequest(bool Activo);
 
 public static class SucursalEndpoints
@@ -46,13 +46,13 @@ public static class SucursalEndpoints
         string DepositoPropioNombre, int? PuntoVentaAfip, bool Activo, string? RazonSocial,
         string? Cuit, string? CondicionIva, string? DomicilioFiscal, string? Localidad,
         string? Telefono, string? Email, DateOnly? InicioActividades, string? IngresosBrutos,
-        int UsuariosAsignados, bool TieneLogo, DateTimeOffset? LogoActualizado);
+        int UsuariosAsignados, bool TieneLogo, DateTimeOffset? LogoActualizado, bool UsaImportaciones);
     private static SucursalResponse SucursalDto(Sucursal x, int usuariosAsignados = 0,
         bool tieneLogo = false, DateTimeOffset? logoActualizado = null) => new(
         x.Id, x.Nombre, x.DepositoPropioId, x.DepositoPropio.Nombre, x.PuntoVentaAfip,
         x.Activo, x.RazonSocial, x.Cuit, x.CondicionIva, x.DomicilioFiscal, x.Localidad,
         x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, usuariosAsignados,
-        tieneLogo, logoActualizado);
+        tieneLogo, logoActualizado, x.UsaImportaciones);
     private static string? Clean(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
     internal static string? NormalizeCuit(string? value)
     {
@@ -103,6 +103,7 @@ public static class SucursalEndpoints
         x.CondicionIva = Clean(r.CondicionIva); x.DomicilioFiscal = Clean(r.DomicilioFiscal);
         x.Localidad = Clean(r.Localidad); x.Telefono = Clean(r.Telefono); x.Email = Clean(r.Email);
         x.InicioActividades = r.InicioActividades; x.IngresosBrutos = Clean(r.IngresosBrutos);
+        x.UsaImportaciones = r.UsaImportaciones;
     }
 
     private static async Task<IReadOnlyList<object>> ListDepositos(ClaimsPrincipal u, AppDbContext db, CancellationToken ct) =>
@@ -145,7 +146,7 @@ public static class SucursalEndpoints
                 x.Id, x.Nombre, x.DepositoPropioId, x.DepositoPropio.Nombre, x.PuntoVentaAfip,
                 x.Activo, x.RazonSocial, x.Cuit, x.CondicionIva, x.DomicilioFiscal, x.Localidad,
                 x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, x.Usuarios.Count,
-                x.Logo != null, x.Logo == null ? null : x.Logo.UpdatedAt))
+                x.Logo != null, x.Logo == null ? null : x.Logo.UpdatedAt, x.UsaImportaciones))
             .ToListAsync(ct);
     private static async Task<IResult?> CommonValidation(SucursalRequest r, Guid? except, AppDbContext db, CancellationToken ct)
     {

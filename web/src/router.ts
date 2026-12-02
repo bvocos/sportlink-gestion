@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { auth } from './auth'
 import { branchContext } from './branchContext'
+import { usaImportacionesActivas } from './sucursalConfig'
 
 const permissionRoutes: Record<string, string> = {
   dashboard: '/',
@@ -73,6 +74,9 @@ router.beforeEach(async to => {
     return { name: 'seleccionar-sucursal' }
   if (to.meta.branchSelection)
     return auth.state.user.rol === 'Administrador' ? true : landingPage()
+  if (to.path.startsWith('/importaciones') &&
+      !usaImportacionesActivas(branchContext.state.active, auth.state.user))
+    return landingPage()
 
   const permission = to.meta.permission as string | undefined
   if (permission && !auth.can(permission, 'ver'))
