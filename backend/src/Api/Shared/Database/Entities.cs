@@ -23,6 +23,11 @@ public sealed class Deposito : AuditableEntity
     public Sucursal? Sucursal { get; set; }
     public string Nombre { get; set; } = "";
     public bool Activo { get; set; } = true;
+    /// <summary>
+    /// false = depósito "ficticio": sus ventas no mueven stock ni usan código de importación.
+    /// Se configura por depósito; los existentes quedan en true.
+    /// </summary>
+    public bool ControlaStock { get; set; } = true;
     public List<Sucursal> Sucursales { get; set; } = [];
     public List<MovimientoStock> MovimientosStock { get; set; } = [];
     public List<TipoCespedDeposito> TiposCesped { get; set; } = [];
@@ -128,6 +133,11 @@ public sealed class Venta : AuditableEntity, ISucursalScoped
     public decimal? CotizacionEntrega { get; set; }
     public decimal? CotizacionVenta { get; set; }
     public bool SeguimientoSaldo { get; set; }
+    /// <summary>
+    /// Foto de Deposito.ControlaStock al crear la venta: editar, cancelar o eliminar se rige por este valor,
+    /// no por la configuración actual del depósito.
+    /// </summary>
+    public bool MueveStock { get; set; } = true;
     public decimal CostoCompraUnitario { get; set; } public decimal CostoCompraTotal { get; set; }
     public decimal CostoEnvio { get; set; } public decimal OtrosCostos { get; set; } public decimal Iva { get; set; }
     public decimal GananciaBruta { get; set; } public decimal GananciaNeta { get; set; } public decimal Margen { get; set; }

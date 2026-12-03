@@ -6,6 +6,29 @@ namespace Api.Shared.Common;
 public static class SucursalConfigService
 {
     public const string ImportacionesDeshabilitadas = "Esta sucursal no trabaja con importaciones.";
+    public const string DepositoSinControlDeStock = "Este depósito no controla stock.";
+    public const string DepositoSinCodigoImportacion = "Este depósito no trabaja con código de importación.";
+
+    /// <summary>
+    /// Si el depósito controla stock. Se resuelve siempre desde el depósito (el administrador puede no tener
+    /// sucursal en el claim). Depósito inexistente → true, para no relajar controles por error.
+    /// </summary>
+    public static async Task<bool> ControlaStock(AppDbContext db, Guid depositoId, CancellationToken ct = default)
+    {
+        var configured = await db.Depositos.AsNoTracking().Where(x => x.Id == depositoId)
+            .Select(x => (bool?)x.ControlaStock).SingleOrDefaultAsync(ct);
+        return configured ?? true;
+    }
+
+    public static async Task<Dictionary<Guid, bool>> ControlaStock(AppDbContext db, IEnumerable<Guid> depositoIds,
+        CancellationToken ct = default)
+    {
+        var ids = depositoIds.Distinct().ToArray();
+        var result = await db.Depositos.AsNoTracking().Where(x => ids.Contains(x.Id))
+            .ToDictionaryAsync(x => x.Id, x => x.ControlaStock, ct);
+        foreach (var id in ids) result.TryAdd(id, true);
+        return result;
+    }
 
     public static async Task<bool> UsaImportaciones(AppDbContext db, Guid depositoId, CancellationToken ct = default)
     {

@@ -7,7 +7,8 @@ using System.Security.Claims;
 
 namespace Api.Features.Sucursales;
 
-public record DepositoRequest(string Nombre, bool Activo = true);
+/// <summary>ControlaStock null = no cambiar (en el alta, true).</summary>
+public record DepositoRequest(string Nombre, bool Activo = true, bool? ControlaStock = null);
 public record SucursalRequest(string Nombre, Guid? DepositoPropioId, int? PuntoVentaAfip, bool Activo = true,
     string? NombreDeposito = null, string? RazonSocial = null, string? Cuit = null,
     string? CondicionIva = null, string? DomicilioFiscal = null, string? Localidad = null,
@@ -28,6 +29,7 @@ public static class SucursalEndpoints
         g.MapPost("/depositos", CreateDeposito).RequireAuthorization("Administrador");
         g.MapPut("/depositos/{id:guid}", UpdateDeposito).RequireAuthorization("Administrador");
         g.MapPatch("/depositos/{id:guid}/estado", SetDepositoEstado).RequireAuthorization("Administrador");
+        g.MapGet("/depositos/{id:guid}/resumen", ResumenDeposito).RequireAuthorization("Administrador");
         g.MapDelete("/depositos/{id:guid}", DeleteDeposito).RequireAuthorization("Administrador");
         g.MapGet("/", ListSucursales).RequireAuthorization("Administrador");
         g.MapPost("/", CreateSucursal).RequireAuthorization("Administrador");
@@ -41,7 +43,11 @@ public static class SucursalEndpoints
         g.MapGet("/{id:guid}/logo", GetLogo).RequireAuthorization();
     }
 
-    private static object DepositoDto(Deposito x) => new { x.Id, x.SucursalId, x.Nombre, x.Activo };
+    internal const string DepositoPropioDebeControlarStock = "El depósito propio de la sucursal tiene que controlar stock.";
+    internal const string DepositoConVentasSinStock = "Este depósito tiene ventas cargadas sin control de stock: no puede volver a controlar stock.";
+    private static object DepositoDto(Deposito x, bool esPropio) => new { x.Id, x.SucursalId, x.Nombre, x.Activo, x.ControlaStock, esPropio };
+    private static Task<bool> EsDepositoPropio(AppDbContext db, Guid id, CancellationToken ct) =>
+        db.Sucursales.AnyAsync(s => s.DepositoPropioId == id, ct);
     private sealed record SucursalResponse(Guid Id, string Nombre, Guid DepositoPropioId,
         string DepositoPropioNombre, int? PuntoVentaAfip, bool Activo, string? RazonSocial,
         string? Cuit, string? CondicionIva, string? DomicilioFiscal, string? Localidad,
@@ -107,15 +113,17 @@ public static class SucursalEndpoints
     }
 
     private static async Task<IReadOnlyList<object>> ListDepositos(ClaimsPrincipal u, AppDbContext db, CancellationToken ct) =>
-        (await SucursalDepositoService.VisibleDeposits(db.Depositos.AsNoTracking(), u).OrderBy(x => x.Nombre).ToListAsync(ct)).Select(DepositoDto).ToList();
+        (await SucursalDepositoService.VisibleDeposits(db.Depositos.AsNoTracking(), u).OrderBy(x => x.Nombre)
+            .Select(x => new { Deposito = x, EsPropio = x.Sucursales.Any() }).ToListAsync(ct))
+            .Select(x => DepositoDto(x.Deposito, x.EsPropio)).ToList();
     private static async Task<IResult> CreateDeposito(DepositoRequest r, ClaimsPrincipal u, AppDbContext db, CancellationToken ct)
     {
         var e = ValidateName(r.Nombre); if (e is not null) return Results.ValidationProblem(e);
         var sid = u.SucursalId(); if (!sid.HasValue) return Results.ValidationProblem(new Dictionary<string, string[]> { ["sucursal"] = ["Seleccioná una sucursal activa."] });
         var name = r.Nombre.Trim();
         if (await db.Depositos.AnyAsync(x => x.SucursalId == sid && x.Nombre == name, ct)) return Results.Conflict(new { message = "Ya existe un depósito con ese nombre." });
-        var x = new Deposito { SucursalId = sid, Nombre = name, Activo = r.Activo }; db.Add(x); await db.SaveChangesAsync(ct);
-        return Results.Created($"/api/sucursales/depositos/{x.Id}", DepositoDto(x));
+        var x = new Deposito { SucursalId = sid, Nombre = name, Activo = r.Activo, ControlaStock = r.ControlaStock ?? true }; db.Add(x); await db.SaveChangesAsync(ct);
+        return Results.Created($"/api/sucursales/depositos/{x.Id}", DepositoDto(x, false));
     }
     private static async Task<IResult> UpdateDeposito(Guid id, DepositoRequest r, ClaimsPrincipal u, AppDbContext db, CancellationToken ct)
     {
@@ -124,13 +132,51 @@ public static class SucursalEndpoints
         var name = r.Nombre.Trim();
         if (await db.Depositos.AnyAsync(d => d.Id != id && d.SucursalId == x.SucursalId && d.Nombre == name, ct)) return Results.Conflict(new { message = "Ya existe un depósito con ese nombre." });
         if (!r.Activo && await db.Sucursales.AnyAsync(s => s.DepositoPropioId == id && s.Activo, ct)) return Results.Conflict(new { message = "El depósito pertenece a una sucursal activa." });
-        x.Nombre = name; x.Activo = r.Activo; await db.SaveChangesAsync(ct); return Results.Ok(DepositoDto(x));
+        var esPropio = await EsDepositoPropio(db, id, ct);
+        if (r.ControlaStock.HasValue && r.ControlaStock.Value != x.ControlaStock)
+        {
+            // true → false: permitido; el historial queda congelado y las ventas viejas siguen su propio MueveStock.
+            if (!r.ControlaStock.Value && esPropio) return Results.Conflict(new { message = DepositoPropioDebeControlarStock });
+            // false → true: no, si ya hay ventas que no movieron stock (no se mezclan ventas con y sin stock).
+            if (r.ControlaStock.Value && await db.Ventas.IgnoreQueryFilters().AnyAsync(v => v.DepositoId == id && !v.MueveStock, ct))
+                return Results.Conflict(new { message = DepositoConVentasSinStock });
+            x.ControlaStock = r.ControlaStock.Value;
+        }
+        x.Nombre = name; x.Activo = r.Activo; await db.SaveChangesAsync(ct); return Results.Ok(DepositoDto(x, esPropio));
     }
     private static async Task<IResult> SetDepositoEstado(Guid id, EstadoMaestroRequest r, ClaimsPrincipal u, AppDbContext db, CancellationToken ct)
     {
         var x = await SucursalDepositoService.VisibleDeposits(db.Depositos, u).SingleOrDefaultAsync(x => x.Id == id, ct); if (x is null) return Results.NotFound();
         if (!r.Activo && await db.Sucursales.AnyAsync(s => s.DepositoPropioId == id && s.Activo, ct)) return Results.Conflict(new { message = "El depósito pertenece a una sucursal activa." });
-        x.Activo = r.Activo; await db.SaveChangesAsync(ct); return Results.Ok(DepositoDto(x));
+        x.Activo = r.Activo; await db.SaveChangesAsync(ct); return Results.Ok(DepositoDto(x, await EsDepositoPropio(db, id, ct)));
+    }
+    /// <summary>
+    /// Resumen para avisar antes de pasar un depósito a "sin control de stock": ventas, movimientos y
+    /// saldo actual por producto / importación / color (solo saldos distintos de cero).
+    /// </summary>
+    private static async Task<IResult> ResumenDeposito(Guid id, ClaimsPrincipal u, AppDbContext db, CancellationToken ct)
+    {
+        var x = await SucursalDepositoService.VisibleDeposits(db.Depositos.AsNoTracking(), u).SingleOrDefaultAsync(d => d.Id == id, ct);
+        if (x is null) return Results.NotFound();
+        var ventas = db.Ventas.IgnoreQueryFilters().AsNoTracking().Where(v => v.DepositoId == id && v.Estado != EstadoVenta.Cancelada);
+        var saldos = await db.MovimientosStock.AsNoTracking().Where(m => m.DepositoId == id)
+            .GroupBy(m => new { Producto = m.TipoCesped.Nombre, Importacion = m.Importacion != null ? m.Importacion.Codigo : null, m.Color })
+            .Select(g => new
+            {
+                producto = g.Key.Producto, codigoImportacion = g.Key.Importacion, color = g.Key.Color,
+                saldoM2 = g.Sum(m => m.Tipo == TipoMovimientoStock.SalidaPorVenta || m.Tipo == TipoMovimientoStock.AjusteSalida ? -m.CantidadM2 : m.CantidadM2)
+            })
+            .Where(g => g.saldoM2 != 0).OrderBy(g => g.producto).ThenBy(g => g.codigoImportacion).ThenBy(g => g.color).ToListAsync(ct);
+        return Results.Ok(new
+        {
+            depositoId = x.Id, x.Nombre, x.ControlaStock, esPropio = await EsDepositoPropio(db, id, ct),
+            ventas = await ventas.CountAsync(ct),
+            ultimaVenta = await ventas.MaxAsync(v => (DateOnly?)v.FechaVenta, ct),
+            ventasSinStock = await db.Ventas.IgnoreQueryFilters().CountAsync(v => v.DepositoId == id && !v.MueveStock, ct),
+            movimientos = await db.MovimientosStock.CountAsync(m => m.DepositoId == id, ct),
+            saldoTotalM2 = saldos.Where(s => s.saldoM2 > 0).Sum(s => s.saldoM2),
+            saldos
+        });
     }
     private static async Task<IResult> DeleteDeposito(Guid id, ClaimsPrincipal u, AppDbContext db, CancellationToken ct)
     {

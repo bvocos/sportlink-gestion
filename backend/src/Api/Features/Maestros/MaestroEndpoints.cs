@@ -58,7 +58,7 @@ public static class MaestroEndpoints
     {
         var deposits = await SucursalDepositoService.VisibleDeposits(db.Depositos.AsNoTracking(), user)
             .OrderBy(x => x.Nombre)
-            .Select(x => new { x.Id, x.SucursalId, x.Nombre, x.Activo })
+            .Select(x => new { x.Id, x.SucursalId, x.Nombre, x.Activo, x.ControlaStock, esPropio = x.Sucursales.Any() })
             .ToListAsync(ct);
         return Results.Ok(deposits);
     }

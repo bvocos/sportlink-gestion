@@ -125,10 +125,11 @@ public static class StockEndpoints
     {
         var ownDepositId = await SucursalDepositoService.GetOwnDepositId(currentUser, db, ct);
         var isAdmin = currentUser.IsInRole("Administrador");
-        var depositQuery = VisibleDepositQuery(db.Depositos.AsNoTracking().Where(x => x.Activo), currentUser, ownDepositId);
+        // Los depósitos que no controlan stock no se listan: su historial queda en /api/stock/movimientos.
+        var depositQuery = VisibleDepositQuery(db.Depositos.AsNoTracking().Where(x => x.Activo && x.ControlaStock), currentUser, ownDepositId);
         var deposits = await depositQuery.OrderBy(x => x.Nombre).Select(x => new
         {
-            x.Id, x.Nombre, usaImportaciones = x.SucursalId == null || x.Sucursal!.UsaImportaciones,
+            x.Id, x.Nombre, x.ControlaStock, usaImportaciones = x.SucursalId == null || x.Sucursal!.UsaImportaciones,
             productos = db.TiposCesped.AsNoTracking().Where(p => (p.DepositoId == x.Id || p.Depositos.Any(d => d.DepositoId == x.Id)) && p.Activo).OrderBy(p => p.Nombre).Select(p => new
             {
                 tipoCespedId = p.Id, nombre = p.Nombre, p.ControlPorLotes, p.EsImportado, p.ColoresJson,
@@ -142,7 +143,7 @@ public static class StockEndpoints
                     .Where(g => g.saldoM2 != 0).ToList()
             }).ToList()
         }).ToListAsync(ct);
-        return Results.Ok(deposits.Select(x => new { x.Id, x.Nombre, x.usaImportaciones, productos = x.productos.Select(p => new {
+        return Results.Ok(deposits.Select(x => new { x.Id, x.Nombre, x.ControlaStock, x.usaImportaciones, productos = x.productos.Select(p => new {
             p.tipoCespedId, p.nombre, p.ControlPorLotes, esImportado = p.EsImportado && x.usaImportaciones,
             colores = DeserializeColors(p.ColoresJson), p.stockActualM2,
             baldes = p.EsImportado && x.usaImportaciones ? p.baldes : [],
@@ -173,11 +174,14 @@ public static class StockEndpoints
         if (errors.Count > 0) return Results.ValidationProblem(errors);
         var deposit = await db.Depositos.SingleOrDefaultAsync(x => x.Id == request.DepositoId && x.Activo, ct);
         if (deposit is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["depositoId"] = ["Seleccioná un depósito activo."] });
+        if (!deposit.ControlaStock && await SucursalDepositoService.CanUseDeposit(currentUser, db, request.DepositoId, ct))
+            return Results.Conflict(new { message = SucursalConfigService.DepositoSinControlDeStock });
         var product = await db.TiposCesped.SingleOrDefaultAsync(x => x.Id == request.TipoCespedId && (x.DepositoId == request.DepositoId || x.Depositos.Any(d => d.DepositoId == request.DepositoId)) && x.Activo, ct);
         if (product is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["tipoCespedId"] = ["Seleccioná un producto activo."] });
         if (product.ControlPorLotes) return Results.ValidationProblem(new Dictionary<string, string[]> { ["tipoCespedId"] = ["Este producto se controla por lotes. Usá el ingreso por lote con sus tres rollos."] });
         if (!await SucursalDepositoService.CanUseDeposit(currentUser, db, request.DepositoId, ct))
             return Results.Problem(statusCode: 403, title: "Acceso denegado", detail: RestrictedDepositMessage);
+        if (await RejectIfNoStockControl(db, request.DepositoId, ct) is { } noStockControl) return noStockControl;
         var usaImportaciones = await SucursalConfigService.UsaImportaciones(db, request.DepositoId, ct);
         var importError = await ValidateImportacion(product, request.ImportacionId, usaImportaciones, db, ct);
         if (importError is not null) return importError;
@@ -199,12 +203,15 @@ public static class StockEndpoints
 
         var deposit = await db.Depositos.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.DepositoId && x.Activo, ct);
         if (deposit is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["depositoId"] = ["Seleccioná un depósito activo."] });
+        if (!deposit.ControlaStock && await SucursalDepositoService.CanUseDeposit(currentUser, db, request.DepositoId, ct))
+            return Results.Conflict(new { message = SucursalConfigService.DepositoSinControlDeStock });
         var product = await db.TiposCesped.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.TipoCespedId && (x.DepositoId == request.DepositoId || x.Depositos.Any(d => d.DepositoId == request.DepositoId)) && x.Activo, ct);
         if (product is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["tipoCespedId"] = ["Seleccioná un producto activo."] });
         if (product.ControlPorLotes) return Results.ValidationProblem(new Dictionary<string, string[]> { ["tipoCespedId"] = ["El stock de este producto se controla mediante lotes y no admite ajustes manuales."] });
 
         if (!await SucursalDepositoService.CanUseDeposit(currentUser, db, request.DepositoId, ct))
             return Results.Problem(statusCode: 403, title: "Acceso denegado", detail: RestrictedDepositMessage);
+        if (await RejectIfNoStockControl(db, request.DepositoId, ct) is { } noStockControl) return noStockControl;
 
         var usaImportaciones = await SucursalConfigService.UsaImportaciones(db, request.DepositoId, ct);
         var importError = await ValidateImportacion(product, request.ImportacionId, usaImportaciones, db, ct, allowNullBucket: true);
@@ -255,6 +262,8 @@ public static class StockEndpoints
         if (errors.Count > 0) return Results.ValidationProblem(errors);
         var deposit = await db.Depositos.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.DepositoId && x.Activo, ct);
         if (deposit is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["depositoId"] = ["Seleccioná un depósito activo."] });
+        if (!deposit.ControlaStock && await SucursalDepositoService.CanUseDeposit(currentUser, db, request.DepositoId, ct))
+            return Results.Conflict(new { message = SucursalConfigService.DepositoSinControlDeStock });
         var product = await db.TiposCesped.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.TipoCespedId && (x.DepositoId == request.DepositoId || x.Depositos.Any(d => d.DepositoId == request.DepositoId)) && x.Activo, ct);
         if (product is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["tipoCespedId"] = ["Seleccioná un producto activo."] });
         if (!product.ControlPorLotes) return Results.ValidationProblem(new Dictionary<string, string[]> { ["tipoCespedId"] = ["Este producto no se controla por lotes. Usá el ingreso normal de stock."] });
@@ -262,6 +271,7 @@ public static class StockEndpoints
         if (colors.Length > 0 && (string.IsNullOrWhiteSpace(color) || !colors.Contains(color, StringComparer.OrdinalIgnoreCase))) return Results.ValidationProblem(new Dictionary<string, string[]> { ["color"] = ["Seleccioná uno de los colores configurados para el producto."] });
         if (!await SucursalDepositoService.CanUseDeposit(currentUser, db, request.DepositoId, ct))
             return Results.Problem(statusCode: 403, title: "Acceso denegado", detail: RestrictedDepositMessage);
+        if (await RejectIfNoStockControl(db, request.DepositoId, ct) is { } noStockControl) return noStockControl;
         var usaImportaciones = await SucursalConfigService.UsaImportaciones(db, request.DepositoId, ct);
         var importError = await ValidateImportacion(product, request.ImportacionId, usaImportaciones, db, ct);
         if (importError is not null) return importError;
@@ -296,6 +306,7 @@ public static class StockEndpoints
     {
         if (request.CantidadM2 <= 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["cantidadM2"] = ["La cantidad debe ser mayor que cero."] });
         if (!await SucursalDepositoService.CanUseDeposit(user, db, request.DepositoId, ct)) return Results.NotFound();
+        if (await RejectIfNoStockControl(db, request.DepositoId, ct) is { } noStockControl) return noStockControl;
         if (!await SucursalConfigService.UsaImportaciones(db, request.DepositoId, ct))
             return Results.Conflict(new { message = SucursalConfigService.ImportacionesDeshabilitadas });
         var product = await db.TiposCesped.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.TipoCespedId && x.EsImportado && (x.DepositoId == request.DepositoId || x.Depositos.Any(d => d.DepositoId == request.DepositoId)), ct);
@@ -338,6 +349,7 @@ public static class StockEndpoints
         if (request.CantidadM2 <= 0)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["cantidadM2"] = ["La cantidad debe ser mayor que cero."] });
         if (!await SucursalDepositoService.CanUseDeposit(user, db, request.DepositoId, ct)) return Results.NotFound();
+        if (await RejectIfNoStockControl(db, request.DepositoId, ct) is { } noStockControl) return noStockControl;
         if (await SucursalConfigService.UsaImportaciones(db, request.DepositoId, ct))
             return Results.Conflict(new { message = "La reasignación por variante sólo está disponible en sucursales sin importaciones." });
         var product = await db.TiposCesped.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.TipoCespedId &&
@@ -407,5 +419,10 @@ public static class StockEndpoints
         var color = colors.FirstOrDefault(x => string.Equals(x, requested?.Trim(), StringComparison.OrdinalIgnoreCase));
         return color is null ? (null, $"Seleccioná un color configurado para {product.Nombre}.") : (color, null);
     }
+    private static async Task<IResult?> RejectIfNoStockControl(AppDbContext db, Guid depositoId, CancellationToken ct) =>
+        await SucursalConfigService.ControlaStock(db, depositoId, ct)
+            ? null
+            : Results.Conflict(new { message = SucursalConfigService.DepositoSinControlDeStock });
+
     private static string UserName(ClaimsPrincipal user) => user.Identity?.Name ?? user.FindFirstValue("usuario") ?? "sistema";
 }

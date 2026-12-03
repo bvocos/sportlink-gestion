@@ -22,6 +22,7 @@ import { branchContext } from '@/branchContext'
 import { importeEnPesos, validarCotizacion, type MonedaCaja } from '@/monedaCaja'
 import { isoDate } from '@/shared/dateFilters'
 import { entregaAutomatica, equivalenteArs, saldoVenta } from '@/ventaSaldo'
+import { controlaStock, depositoPorDefecto, etiquetaDeposito, productosParaDeposito, requiereCodigoImportacion } from '@/depositoStock'
 
 const router = useRouter()
 const route = useRoute()
@@ -44,6 +45,16 @@ const currencyOptions = [{ label: 'Dólares', value: 'USD' }, { label: 'Pesos', 
 const estados = ['Confirmada', 'Futura', 'Entregada', 'Cancelada']
 const formasPago = ['Contado', 'Transferencia', 'Cheque', 'Cuotas', 'Otros']
 const usaImportaciones = computed(() => branchContext.state.active?.usaImportaciones ?? auth.state.user?.usaImportaciones ?? true)
+// Al editar manda lo guardado en la venta (mueveStock); al crear, la configuración del depósito elegido.
+const ventaMueveStock = ref<boolean | null>(null)
+const depositoActual = computed(() => depositos.value.find(x => x.id === form.value.depositoId))
+const depositoControla = computed(() => editingId.value && ventaMueveStock.value !== null
+  ? ventaMueveStock.value : controlaStock(depositoActual.value))
+// Código de importación y stock solo cuentan en depósitos que controlan stock.
+const usaCodigo = computed(() => usaImportaciones.value && depositoControla.value)
+const opcionesDeposito = computed(() => depositos.value.map(x => ({ ...x, etiqueta: etiquetaDeposito(x) })))
+// Líneas de la venta original sin código: al editar se toleran (mismo producto y color).
+const originalSinCodigo = ref(new Set<string>())
 
 const line = () => ({ tipoCespedId: '', importacionId: null as string | null, color: '', cantidadM2: 1, precioCompraM2: 0, precioVentaM2: 0, total: 0 })
 const draft = ref(line())
@@ -62,12 +73,12 @@ const entregaPesos = computed(() => importeEnPesos(form.value.montoEntrega, form
 const totalPesos = computed(() => equivalenteArs(totalVenta.value, form.value.cotizacionVenta))
 const saldoPendiente = computed(() => form.value.formaPago === 'Cuotas' ? 0 : saldoVenta(totalVenta.value, form.value.montoEntrega))
 const saldoPesos = computed(() => equivalenteArs(saldoPendiente.value, form.value.cotizacionVenta))
-const productosDisponibles = computed(() => maestros.value.tiposCesped.filter((x: any) =>
-  (x.depositoIds?.length ? x.depositoIds : [x.depositoId]).includes(form.value.depositoId)))
+const productosDisponibles = computed(() =>
+  productosParaDeposito<any>(maestros.value.tiposCesped, form.value.depositoId, depositoControla.value))
 
 function product(row: any) { return productosDisponibles.value.find((x: any) => x.id === row.tipoCespedId) }
 function disponible(row: any) {
-  if (usaImportaciones.value && product(row)?.esImportado) {
+  if (usaCodigo.value && product(row)?.esImportado) {
     return Number((importacionOptions.value[importKey(row)] ?? []).find(x => x.importacionId === row.importacionId)?.saldoM2 ?? 0)
   }
   const stockProduct = depositos.value.find(x => x.id === form.value.depositoId)?.productos
@@ -82,10 +93,15 @@ async function selectProduct(row: any) {
   row.precioVentaM2 = p.precioVentaM2
   row.color = p.colores?.length === 1 ? p.colores[0] : ''
   row.importacionId = null
-  if (p.esImportado && usaImportaciones.value) await colorChanged(row)
+  if (p.esImportado && usaCodigo.value) await colorChanged(row)
   recalculate(row)
 }
 function importKey(row: any) { return `${row.tipoCespedId}:${row.color ?? ''}` }
+function toleraSinCodigo(row: any) { return originalSinCodigo.value.has(importKey(row).toLowerCase()) }
+// En el depósito real el "stock anterior sin código" no se ofrece, salvo en la línea original de una venta vieja.
+function opcionesImportacion(row: any) {
+  return (importacionOptions.value[importKey(row)] ?? []).filter(x => x.importacionId || toleraSinCodigo(row))
+}
 async function loadImportOptions(tipoCespedId: string, color?: string | null) {
   const { data } = await http.get('/ventas/importaciones/saldos', { params: { depositoId: form.value.depositoId, tipoCespedId, color: color || undefined } })
   const rows = data.map((x: any) => ({ ...x, opcion: `${x.etiqueta} — ${new Intl.NumberFormat('es-AR', { maximumFractionDigits: 2 }).format(x.saldoM2)} m² disponibles` }))
@@ -94,9 +110,10 @@ async function loadImportOptions(tipoCespedId: string, color?: string | null) {
 }
 async function colorChanged(row: any) {
   row.importacionId = null
-  if (!product(row)?.esImportado || !usaImportaciones.value) return
-  const data = await loadImportOptions(row.tipoCespedId, row.color)
-  if (data.length) row.importacionId = data[0].importacionId
+  if (!product(row)?.esImportado || !usaCodigo.value) return
+  await loadImportOptions(row.tipoCespedId, row.color)
+  const opciones = opcionesImportacion(row)
+  if (opciones.length) row.importacionId = opciones[0].importacionId
 }
 function recalculate(row: any) { row.total = Math.round(Number(row.cantidadM2 || 0) * Number(row.precioVentaM2 || 0) * 100) / 100 }
 function saveLine() {
@@ -104,12 +121,17 @@ function saveLine() {
     error.value = 'Completá todos los datos del producto antes de agregarlo.'
     return
   }
-  if (usaImportaciones.value && product(draft.value)?.esImportado && !(importacionOptions.value[importKey(draft.value)] ?? [])
-    .some(x => (x.importacionId ?? null) === (draft.value.importacionId ?? null))) {
+  if (product(draft.value)?.colores?.length && !draft.value.color) {
+    error.value = 'Seleccioná el color del producto.'
+    return
+  }
+  if (requiereCodigoImportacion(depositoControla.value, usaImportaciones.value, product(draft.value)) &&
+    !(toleraSinCodigo(draft.value) && !draft.value.importacionId) &&
+    !opcionesImportacion(draft.value).some(x => (x.importacionId ?? null) === (draft.value.importacionId ?? null))) {
     error.value = 'Seleccioná el código de importación del producto.'
     return
   }
-  if (draft.value.cantidadM2 > disponible(draft.value)) {
+  if (depositoControla.value && draft.value.cantidadM2 > disponible(draft.value)) {
     error.value = `Stock insuficiente para la variante seleccionada. Disponible: ${disponible(draft.value)} m².`
     return
   }
@@ -140,7 +162,7 @@ async function load() {
     depositos.value = filters.data.depositos ?? []
     maestros.value = masters.data
     form.value.sucursalId = filters.data.sucursales?.[0]?.id ?? ''
-    form.value.depositoId = filters.data.depositos?.[0]?.id ?? ''
+    form.value.depositoId = depositoPorDefecto(filters.data.depositos ?? [])
     form.value.alicuotaIvaId = masters.data.alicuotasIva?.[0]?.id ?? ''
     try { blueVenta.value = (await http.get('/cotizaciones/dolares')).data?.blue?.venta ?? null } catch { blueVenta.value = null }
     form.value.cotizacionVenta = blueVenta.value
@@ -150,6 +172,7 @@ async function load() {
       // Una entrega ya guardada, incluso cero, siempre es una decisión manual:
       // el cálculo automático no debe pisarla mientras se hidrata el formulario.
       entregaModificada.value = true
+      ventaMueveStock.value = v.mueveStock ?? true
       form.value = {
         clienteId: v.clienteId, fechaVenta: v.fechaVenta,
         sucursalId: v.sucursalId, depositoId: v.depositoId,
@@ -163,7 +186,9 @@ async function load() {
         estado: v.estado, fechaEntregaEstimada: v.fechaEntregaEstimada, costoEnvio: v.costoEnvio,
         otrosCostos: v.otrosCostos, alicuotaIvaId: v.alicuotaIvaId, observaciones: v.observaciones ?? '',
       }
-      await Promise.all(form.value.lineas.filter(row => usaImportaciones.value && product(row)?.esImportado)
+      originalSinCodigo.value = new Set(form.value.lineas.filter((row: any) => !row.importacionId)
+        .map((row: any) => importKey(row).toLowerCase()))
+      await Promise.all(form.value.lineas.filter(row => usaCodigo.value && product(row)?.esImportado)
         .map(row => loadImportOptions(row.tipoCespedId, row.color)))
       showProductEntry.value = false
     }
@@ -283,11 +308,14 @@ function markDeliveryEdited() { entregaModificada.value = true }
           </div>
         </template>
 
-        <div class="field mb-3" style="max-width: 28rem">
+        <div class="field mb-3" style="max-width: min(28rem, 100%)">
           <label for="depositoVenta">Depósito que entrega el stock</label>
-          <Select id="depositoVenta" v-model="form.depositoId" :options="depositos" option-label="nombre"
+          <Select id="depositoVenta" v-model="form.depositoId" :options="opcionesDeposito" option-label="etiqueta"
             option-value="id" placeholder="Seleccionar depósito" :disabled="!!editingId" class="w-full" />
         </div>
+        <Message v-if="form.depositoId && !depositoControla" severity="info" class="mb-3" :closable="false">
+          Este depósito no controla stock: la venta no descuenta existencias.
+        </Message>
 
         <div v-if="showProductEntry" class="card sale-entry-card">
           <div class="sale-entry">
@@ -302,11 +330,11 @@ function markDeliveryEdited() { entregaModificada.value = true }
                 <Select v-if="product(draft)?.colores?.length" v-model="draft.color" :options="product(draft).colores"
                   placeholder="Seleccionar" size="small" @change="colorChanged(draft)" />
                 <InputText v-else model-value="Sin variantes" disabled size="small" />
-                <small v-if="draft.tipoCespedId" class="text-color-secondary">Disponible: {{ disponible(draft) }} m²</small>
+                <small v-if="draft.tipoCespedId && depositoControla" class="text-color-secondary">Disponible: {{ disponible(draft) }} m²</small>
               </div>
-              <div v-if="usaImportaciones && product(draft)?.esImportado" class="field col-12 md:col-4">
+              <div v-if="usaCodigo && product(draft)?.esImportado" class="field col-12 md:col-4">
                 <label>Código de importación</label>
-                <Select v-model="draft.importacionId" :options="importacionOptions[importKey(draft)] ?? []"
+                <Select v-model="draft.importacionId" :options="opcionesImportacion(draft)"
                   option-label="opcion" option-value="importacionId" placeholder="Seleccionar código" required size="small" />
               </div>
               <div class="field col-6 md:col-2">

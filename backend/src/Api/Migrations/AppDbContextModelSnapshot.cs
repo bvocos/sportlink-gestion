@@ -304,6 +304,9 @@ namespace Api.Migrations
                     b.Property<bool>("Activo")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("ControlaStock")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1201,6 +1204,9 @@ namespace Api.Migrations
 
                     b.Property<decimal>("MontoEntrega")
                         .HasColumnType("decimal(18,2)");
+
+                    b.Property<bool>("MueveStock")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("Observaciones")
                         .HasColumnType("citext");

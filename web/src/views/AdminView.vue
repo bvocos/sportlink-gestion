@@ -8,6 +8,7 @@ import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Tag from 'primevue/tag'
 import ToggleSwitch from 'primevue/toggleswitch'
+import Checkbox from 'primevue/checkbox'
 import Textarea from 'primevue/textarea'
 import MultiSelect from 'primevue/multiselect'
 import AppIcon from '@/shared/components/AppIcon.vue'
@@ -18,6 +19,7 @@ import { confirmAction, notify } from '@/shared/uiFeedback'
 import { TABLE_ROWS, TABLE_ROWS_OPTIONS } from '@/shared/tablePagination'
 import { auth } from '@/auth'
 import { branchContext } from '@/branchContext'
+import { avisoConversion, controlaStock, puedeDesmarcarControl } from '@/depositoStock'
 
 const items = ref<any[]>([])
 const showForm = ref(false)
@@ -34,6 +36,9 @@ const depositos = ref<any[]>([])
 const depositoNombre = ref('')
 const editingDepositoId = ref<string | null>(null)
 const depositoError = ref('')
+const depositoControlaStock = ref(true)
+const savingDeposito = ref(false)
+const editingDeposito = computed(() => depositos.value.find(x => x.id === editingDepositoId.value) ?? null)
 
 const blank = () => ({
   depositoId: '',
@@ -225,16 +230,39 @@ async function toggle(x: any) {
 }
 
 async function saveDeposito() {
+  if (savingDeposito.value) return
   const nombre = depositoNombre.value.trim()
   if (!nombre) { depositoError.value = 'Ingresá el nombre del depósito.'; return }
+  savingDeposito.value = true
   try {
-    if (editingDepositoId.value) await http.put(`/sucursales/depositos/${editingDepositoId.value}`, { nombre, activo: true })
-    else await http.post('/sucursales/depositos', { nombre, activo: true })
-    depositoNombre.value = ''; editingDepositoId.value = null; depositoError.value = ''; await load()
+    const actual = editingDeposito.value
+    // Quitar el control de stock a un depósito con historial: mostrar el resumen y pedir confirmación.
+    if (actual && controlaStock(actual) && !depositoControlaStock.value) {
+      const resumen = (await http.get(`/sucursales/depositos/${actual.id}/resumen`)).data
+      const confirmado = await confirmAction({
+        title: 'Quitar control de stock',
+        message: avisoConversion(resumen)
+          ?? `Las ventas nuevas de ${actual.nombre} no moverán stock ni usarán código de importación.`,
+        confirmText: 'Quitar control de stock',
+        danger: true,
+      })
+      if (!confirmado) return
+    }
+    const body = { nombre, activo: actual?.activo ?? true, controlaStock: depositoControlaStock.value }
+    if (actual) await http.put(`/sucursales/depositos/${actual.id}`, body)
+    else await http.post('/sucursales/depositos', body)
+    cancelDeposito(); await load()
   } catch (e) { depositoError.value = apiErrorMessage(e, 'No se pudo guardar el depósito.') }
+  finally { savingDeposito.value = false }
 }
 
-function editDeposito(deposito: any) { editingDepositoId.value = deposito.id; depositoNombre.value = deposito.nombre; depositoError.value = '' }
+function editDeposito(deposito: any) {
+  editingDepositoId.value = deposito.id; depositoNombre.value = deposito.nombre
+  depositoControlaStock.value = controlaStock(deposito); depositoError.value = ''
+}
+function cancelDeposito() {
+  editingDepositoId.value = null; depositoNombre.value = ''; depositoControlaStock.value = true; depositoError.value = ''
+}
 
 async function toggleDeposito(deposito: any) {
   try { await http.patch(`/sucursales/depositos/${deposito.id}/estado`, { activo: !deposito.activo }); await load() }
@@ -263,11 +291,22 @@ onMounted(load)
           <h2 class="m-0 text-lg">Depósitos de la sucursal</h2>
           <small class="text-color-secondary">Creá, renombrá o desactivá depósitos de la sucursal activa.</small>
         </div>
-        <form class="flex gap-2" @submit.prevent="saveDeposito">
-          <InputText v-model="depositoNombre" placeholder="Nombre del depósito" maxlength="150" />
-          <AppButton type="submit" :label="editingDepositoId ? 'Guardar nombre' : 'Crear depósito'" size="small" />
-          <AppButton v-if="editingDepositoId" type="button" label="Cancelar" severity="secondary" size="small"
-            @click="editingDepositoId = null; depositoNombre = ''; depositoError = ''" />
+        <form class="deposito-form" @submit.prevent="saveDeposito">
+          <div class="flex gap-2 flex-wrap">
+            <InputText v-model="depositoNombre" placeholder="Nombre del depósito" maxlength="150" />
+            <AppButton type="submit" :label="editingDepositoId ? 'Guardar depósito' : 'Crear depósito'" size="small"
+              :loading="savingDeposito" />
+            <AppButton v-if="editingDepositoId" type="button" label="Cancelar" severity="secondary" size="small"
+              :disabled="savingDeposito" @click="cancelDeposito" />
+          </div>
+          <div class="flex align-items-center gap-2">
+            <Checkbox v-model="depositoControlaStock" input-id="depositoControlaStock" binary
+              :disabled="!!editingDeposito && !puedeDesmarcarControl(editingDeposito)" />
+            <label for="depositoControlaStock" class="text-sm">Controla stock (usa código de importación si la sucursal las usa)</label>
+          </div>
+          <small v-if="editingDeposito && !puedeDesmarcarControl(editingDeposito)" class="text-color-secondary">
+            El depósito propio de la sucursal siempre controla stock.
+          </small>
         </form>
       </div>
       <Message v-if="depositoError" severity="error" :closable="false" class="mb-2">{{ depositoError }}</Message>
@@ -275,7 +314,8 @@ onMounted(load)
         <div v-for="deposito in depositos" :key="deposito.id" class="flex align-items-center gap-2 border-1 surface-border border-round px-3 py-2">
           <b>{{ deposito.nombre }}</b>
           <Tag :value="deposito.activo ? 'Activo' : 'Inactivo'" :severity="deposito.activo ? 'success' : 'warn'" />
-          <AppButton text rounded severity="secondary" title="Cambiar nombre" @click="editDeposito(deposito)"><AppIcon :icon="faPen" /></AppButton>
+          <Tag v-if="!controlaStock(deposito)" value="Sin control de stock" severity="secondary" />
+          <AppButton text rounded severity="secondary" title="Editar depósito" @click="editDeposito(deposito)"><AppIcon :icon="faPen" /></AppButton>
           <AppButton text rounded severity="secondary" :title="deposito.activo ? 'Desactivar' : 'Activar'" @click="toggleDeposito(deposito)"><AppIcon :icon="faPowerOff" /></AppButton>
         </div>
       </div>
@@ -533,6 +573,11 @@ onMounted(load)
 </template>
 
 <style scoped>
+.deposito-form {
+  display: grid;
+  gap: 0.4rem;
+  max-width: 100%;
+}
 /* Productos: las columnas de texto pasan a la línea siguiente en vez de ensanchar la tabla
    (el estilo global de tablas mantiene cada celda en una sola línea). */
 .productos-table :deep(.p-datatable-tbody > tr > td.col-wrap) {

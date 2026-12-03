@@ -153,3 +153,13 @@
   }
 }
 
+
+/* El panel de productos no debe estirarse con el contenido (tabla, tarjeta de carga) en pantallas angostas:
+   cada parte ajusta su propio scroll. */
+.sale-detail-panel,
+.sale-detail-panel .p-panel-content-container,
+.sale-detail-panel .p-panel-content-wrapper,
+.sale-detail-panel .p-panel-content {
+  min-width: 0;
+  max-width: 100%;
+}

@@ -198,12 +198,15 @@ async function loadSales() {
   finally { loading.value = false; }
 }
 
+// Nombre del depósito de cada venta (para mostrarlo en la lista).
+const depositosVenta = ref<Record<string, string>>({});
 async function load() {
   loading.value = true;
   loadError.value = "";
   try {
     const [filterData, masterData] = await Promise.all([http.get("/ventas/filtros"), http.get("/maestros")]);
     clientes.value = filterData.data.clientes;
+    depositosVenta.value = Object.fromEntries((filterData.data.depositos ?? []).map((x: any) => [x.id, x.nombre]));
     maestros.value = { ...masterData.data, tiposCespedFiltro: filterData.data.tiposCesped };
     try { blueVenta.value = (await http.get('/cotizaciones/dolares')).data?.blue?.venta ?? null; } catch { blueVenta.value = null; }
     await loadSales();
@@ -521,6 +524,10 @@ onMounted(load);
               <template v-if="v.lineas?.length > 1">{{ v.lineas.length }} productos</template>
               <template v-else>{{ v.tipoCesped }}<template v-if="v.color"> · {{ v.color }}</template></template>
               · {{ v.cantidadM2 }} m²
+            </small>
+            <small v-if="depositosVenta[v.depositoId] || v.mueveStock === false" class="venta-deposito text-color-secondary">
+              <template v-if="depositosVenta[v.depositoId]">{{ depositosVenta[v.depositoId] }}</template>
+              <Tag v-if="v.mueveStock === false" value="Sin stock" severity="secondary" class="venta-sin-stock" />
             </small>
           </template>
         </Column>
@@ -866,3 +873,17 @@ onMounted(load);
     </Dialog>
   </section>
 </template>
+
+<style scoped>
+.venta-deposito {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.15rem;
+}
+.venta-sin-stock {
+  font-size: 0.68rem;
+  padding: 0.05rem 0.4rem;
+}
+</style>

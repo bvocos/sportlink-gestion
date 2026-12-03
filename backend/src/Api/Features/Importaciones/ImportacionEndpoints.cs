@@ -155,6 +155,8 @@ public static class ImportacionEndpoints
         if (errors.Count > 0) return Results.ValidationProblem(errors);
         if (!await SucursalDepositoService.CanUseDeposit(user, db, request.DepositoId, ct))
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["depositoId"] = ["Seleccioná un depósito de la sucursal activa."] });
+        if (!await SucursalConfigService.ControlaStock(db, request.DepositoId, ct))
+            return Results.Conflict(new { message = SucursalConfigService.DepositoSinControlDeStock });
 
         var importation = request.ImportacionId.HasValue
             ? await db.Importaciones.SingleOrDefaultAsync(x => x.Id == request.ImportacionId.Value, ct)
@@ -317,6 +319,8 @@ public static class ImportacionEndpoints
     private static async Task<IResult> Saldos(Guid depositoId, Guid tipoCespedId, string? color, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
     {
         if (!await SucursalDepositoService.CanUseDeposit(user, db, depositoId, ct)) return Results.NotFound();
+        // Un depósito sin control de stock no vende con código de importación: no hay saldos para elegir.
+        if (!await SucursalConfigService.ControlaStock(db, depositoId, ct)) return Results.Ok(Array.Empty<object>());
         var grouped = await db.MovimientosStock.AsNoTracking().Where(x => x.DepositoId == depositoId && x.TipoCespedId == tipoCespedId)
             .Where(x => !x.ImportacionId.HasValue || color == null || x.Color == color)
             .GroupBy(x => new { x.ImportacionId, x.Color }).Select(x => new { importacionId = x.Key.ImportacionId, color = x.Key.ImportacionId.HasValue ? x.Key.Color : null, saldoM2 = x.Sum(m => m.Tipo == TipoMovimientoStock.SalidaPorVenta || m.Tipo == TipoMovimientoStock.AjusteSalida ? -m.CantidadM2 : m.CantidadM2) })
