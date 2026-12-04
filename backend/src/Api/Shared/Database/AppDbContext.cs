@@ -53,6 +53,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<CuentaCaja>().HasOne(x => x.Sucursal).WithMany().HasForeignKey(x => x.SucursalId).OnDelete(DeleteBehavior.Cascade);
         b.Entity<MovimientoCaja>().HasOne(x => x.CuentaCaja).WithMany().HasForeignKey(x => x.CuentaCajaId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<MovimientoCaja>().HasIndex(x => x.TransferenciaCajaId);
+        b.Entity<MovimientoCaja>().HasIndex(x => x.GrupoPagoId);
         b.Entity<Venta>().HasOne<CuentaCaja>().WithMany().HasForeignKey(x => x.CuentaCajaEntregaId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<CobroVenta>().HasOne<CuentaCaja>().WithMany().HasForeignKey(x => x.CuentaCajaId).OnDelete(DeleteBehavior.Restrict);
         foreach (var t in new[] { typeof(Venta), typeof(CobroVenta), typeof(Cuota), typeof(MovimientoCaja), typeof(MovimientoStock), typeof(LoteStock), typeof(Rollo), typeof(Gasto), typeof(TipoCesped), typeof(AlicuotaIva), typeof(Configuracion), typeof(Presupuesto), typeof(PresupuestoLinea) })

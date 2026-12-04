@@ -209,6 +209,11 @@ public sealed class MovimientoCaja : AuditableEntity, ISucursalScoped
     public Guid CuentaCajaId { get; set; } public CuentaCaja? CuentaCaja { get; set; }
     /// <summary>Agrupa las dos patas (retiro en origen, ingreso en destino) de una transferencia entre cajas.</summary>
     public Guid? TransferenciaCajaId { get; set; }
+    /// <summary>
+    /// Agrupa las partes (una por caja) de un mismo acto de cobro: entrega inicial, cobro de saldo o pago de cuota.
+    /// null en datos anteriores a los cobros divididos (un solo movimiento por acto).
+    /// </summary>
+    public Guid? GrupoPagoId { get; set; }
 }
 /// <summary>
 /// Caja de una sucursal con moneda fija (efectivo o banco). Cada sucursal tiene dos predeterminadas

@@ -57,7 +57,7 @@ export function puedeMoverCaja(cuenta: Pick<CuentaCaja, 'tipo'> | null | undefin
 }
 
 // Dos decimales con el punto medio hacia arriba (como el servidor), sin el error de coma flotante de valor * 100.
-const redondear = (valor: number) => Math.sign(valor) * Math.round(Number((Math.abs(valor) * 100).toFixed(6))) / 100
+export const redondear = (valor: number) => Math.sign(valor) * Math.round(Number((Math.abs(valor) * 100).toFixed(6))) / 100
 
 /**
  * Transferencia entre cajas (mismo cálculo que el servidor): importe en la moneda de origen.

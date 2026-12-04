@@ -21,7 +21,11 @@ public record RegistrarVentaCommand(Guid ClienteId, DateOnly FechaVenta, Guid Ti
     decimal CostoEnvio, decimal OtrosCostos, Guid AlicuotaIvaId, string? Color = null,
     List<VentaLineaCommand>? Lineas = null, Guid? SucursalId = null, Guid DepositoId = default,
     MonedaCaja? MonedaEntrega = null, decimal? CotizacionEntrega = null,
-    decimal? CotizacionVenta = null, Guid? CuentaCajaEntregaId = null) : IRequest<VentaDto>;
+    decimal? CotizacionVenta = null, Guid? CuentaCajaEntregaId = null,
+    IReadOnlyList<PagoParteRequest>? PagosEntrega = null) : IRequest<VentaDto>;
+
+/// <summary>Parte de un cobro (entrega o cobro de saldo) tal como la ve el frontend.</summary>
+public record PagoParteDto(Guid CuentaCajaId, string? CuentaNombre, MonedaCaja Moneda, decimal ImporteUsd, decimal ImporteMoneda, decimal? Cotizacion);
 
 public record VentaDto(Guid Id, Guid SucursalId, Guid DepositoId, Guid ClienteId, string Cliente, Guid TipoCespedId, string TipoCesped,
     Guid AlicuotaIvaId, DateOnly FechaVenta, decimal CantidadM2, decimal? PrecioUnitario, decimal? PrecioTotal, decimal? MontoEntrega,
@@ -30,7 +34,8 @@ public record VentaDto(Guid Id, Guid SucursalId, Guid DepositoId, Guid ClienteId
     DateOnly? FechaEntregaEstimada, string? Observaciones, string? Color, List<VentaLineaDto> Lineas,
     MonedaCaja MonedaEntrega = MonedaCaja.USD, decimal? CotizacionEntrega = null,
     bool SeguimientoSaldo = false, decimal? CobradoUsd = null, decimal? SaldoUsd = null,
-    decimal? CotizacionVenta = null, bool MueveStock = true, Guid? CuentaCajaEntregaId = null);
+    decimal? CotizacionVenta = null, bool MueveStock = true, Guid? CuentaCajaEntregaId = null,
+    List<PagoParteDto>? PartesEntrega = null);
 
 public sealed class RegistrarVentaValidator : AbstractValidator<RegistrarVentaCommand>
 {
@@ -95,7 +100,8 @@ public sealed class RegistrarVentaHandler(AppDbContext db, IHttpContextAccessor 
         if (!await SucursalDepositoService.CanUseDeposit(currentUser, db, request.DepositoId, ct))
             throw new VentaScopeException("El depósito seleccionado no pertenece a la sucursal activa.");
         request = request with { SucursalId = sucursalId };
-        request = await VentaService.ResolverCajaEntrega(db, sucursalId.Value, request, null, ct);
+        List<ParteResuelta>? partesEntrega;
+        (request, partesEntrega) = await VentaService.ResolverEntrega(db, sucursalId.Value, request, null, [], ct);
         request = await VentaService.NormalizeLines(db, request, ct);
         // Foto de la configuración del depósito al crear: define si esta venta mueve stock para siempre.
         var mueveStock = await SucursalConfigService.ControlaStock(db, request.DepositoId, ct);
@@ -133,9 +139,9 @@ public sealed class RegistrarVentaHandler(AppDbContext db, IHttpContextAccessor 
                     currentUser.Identity?.Name ?? currentUser.FindFirstValue("usuario") ?? "sistema", usaImportaciones));
             await db.SaveChangesAsync(ct); // La venta debe existir antes de referenciarla desde Caja.
 
-            if (request.MontoEntrega > 0)
+            if (request.MontoEntrega > 0 && partesEntrega is { Count: > 0 })
             {
-                db.MovimientosCaja.Add(VentaService.CreateCashMovement(venta));
+                db.MovimientosCaja.AddRange(VentaService.CreateCashMovements(venta, partesEntrega));
                 await db.SaveChangesAsync(ct);
             }
 
@@ -182,6 +188,64 @@ internal static class VentaService
             CotizacionEntrega = cuenta.Moneda == MonedaCaja.ARS ? request.CotizacionEntrega : null
         };
     }
+
+    internal const string EntregaDivididaSinCajas = "Indicá en qué cajas se cobra la entrega.";
+
+    /// <summary>
+    /// Partes de la entrega inicial. Devuelve null cuando hay que conservar los movimientos actuales
+    /// (entrega ya dividida, sin PagosEntrega y sin cambio de monto).
+    /// Con PagosEntrega: validador de partes sobre MontoEntrega. Sin PagosEntrega: una sola caja (Fase 1).
+    /// </summary>
+    public static async Task<(RegistrarVentaCommand Request, List<ParteResuelta>? Partes)> ResolverEntrega(AppDbContext db,
+        Guid sucursalId, RegistrarVentaCommand request, Venta? actual, IReadOnlyList<MovimientoCaja> entregaActual, CancellationToken ct)
+    {
+        if (request.MontoEntrega <= 0)
+            return (await ResolverCajaEntrega(db, sucursalId, request, null, ct), []);
+        if (request.PagosEntrega is { Count: > 0 } pagos)
+        {
+            var r = await CuentasCajaService.ResolverPartes(db, sucursalId, pagos, request.MontoEntrega, request.CotizacionEntrega, ct);
+            if (r.Error is not null)
+                throw Invalid(r.Campo == "cotizacion" ? nameof(RegistrarVentaCommand.CotizacionEntrega) : nameof(RegistrarVentaCommand.PagosEntrega), r.Error);
+            await CuentasCajaService.GuardarCajasNuevas(db, r.Partes, ct);
+            var una = r.Partes.Count == 1 ? r.Partes[0].Cuenta : null;
+            return (request with
+            {
+                // Varias partes: la caja de la venta queda vacía y las partes son los ingresos de la entrega.
+                CuentaCajaEntregaId = una?.Id,
+                MonedaEntrega = r.Partes.Any(x => x.Cuenta.Moneda == MonedaCaja.ARS) ? MonedaCaja.ARS : MonedaCaja.USD,
+                CotizacionEntrega = r.Cotizacion
+            }, r.Partes.ToList());
+        }
+        // Entrega dividida y sin caja elegida: se conserva (o se pide indicar las cajas si cambió el monto).
+        if (actual is not null && entregaActual.Count > 1 && request.CuentaCajaEntregaId is null)
+        {
+            if (request.MontoEntrega != actual.MontoEntrega) throw Invalid(nameof(RegistrarVentaCommand.PagosEntrega), EntregaDivididaSinCajas);
+            return (request with { CuentaCajaEntregaId = null, MonedaEntrega = actual.MonedaEntrega, CotizacionEntrega = actual.CotizacionEntrega }, null);
+        }
+        request = await ResolverCajaEntrega(db, sucursalId, request, actual?.CuentaCajaEntregaId, ct);
+        var cuenta = await db.CuentasCaja.IgnoreQueryFilters().AsNoTracking().SingleAsync(x => x.Id == request.CuentaCajaEntregaId, ct);
+        return (request, [CuentasCajaService.UnaParte(cuenta, request.MontoEntrega, request.CotizacionEntrega)]);
+    }
+
+    /// <summary>Partes de un acto de cobro a partir de sus ingresos de caja, con el nombre de cada caja.</summary>
+    public static async Task<List<PagoParteDto>> Partes(AppDbContext db, Guid sucursalId, IEnumerable<MovimientoCaja> ingresos, CancellationToken ct)
+    {
+        var nombres = await db.CuentasCaja.IgnoreQueryFilters().AsNoTracking().Where(x => x.SucursalId == sucursalId)
+            .ToDictionaryAsync(x => x.Id, x => x.Nombre, ct);
+        return ingresos.Select(x => new PagoParteDto(x.CuentaCajaId, nombres.GetValueOrDefault(x.CuentaCajaId), x.MonedaCobro,
+            x.Monto, x.ImporteMonedaCobro, x.CotizacionAplicada)).ToList();
+    }
+
+    /// <summary>Los ingresos de la entrega: los de la venta sin cuota ni cobro.</summary>
+    public static Task<List<MovimientoCaja>> EntregaActual(AppDbContext db, Guid ventaId, CancellationToken ct) =>
+        db.MovimientosCaja.IgnoreQueryFilters().AsNoTracking()
+            .Where(x => x.VentaId == ventaId && x.CuotaId == null && x.CobroVentaId == null && x.Tipo == TipoMovimiento.Ingreso)
+            .OrderBy(x => x.Fecha).ToListAsync(ct);
+
+    /// <summary>¿Las partes pedidas son las mismas que las de la entrega guardada (misma caja e importe)?</summary>
+    public static bool MismasPartes(IReadOnlyList<MovimientoCaja> actuales, IReadOnlyList<ParteResuelta>? pedidas) =>
+        pedidas is null || actuales.Select(x => (x.CuentaCajaId, x.Monto)).OrderBy(x => x.CuentaCajaId)
+            .SequenceEqual(pedidas.Select(x => (x.Cuenta.Id, x.ImporteUsd)).OrderBy(x => x.Item1));
 
     private static ValidationException Invalid(string property, string message) =>
         new([new FluentValidation.Results.ValidationFailure(property, message)]);
@@ -466,6 +530,12 @@ internal static class VentaService
                 Estado = EstadoCuota.Pendiente });
     }
 
+    public static List<MovimientoCaja> CreateCashMovements(Venta venta, IReadOnlyList<ParteResuelta> partes) =>
+        CuentasCajaService.Ingresos(partes, () => new MovimientoCaja
+        {
+            Fecha = DateTimeOffset.UtcNow, Concepto = $"Entrega inicial venta {venta.Id}", VentaId = venta.Id, SucursalId = venta.SucursalId
+        });
+
     public static MovimientoCaja CreateCashMovement(Venta venta) => new()
     {
         Tipo = TipoMovimiento.Ingreso, Fecha = DateTimeOffset.UtcNow, Monto = venta.MontoEntrega,
@@ -595,7 +665,10 @@ public static class VentaEndpoints
     {
         var venta = await VisibleQuery(db.Ventas.AsNoTracking().Include(x => x.Cliente).Include(x => x.TipoCesped).Include(x => x.Cobros), user)
             .SingleOrDefaultAsync(x => x.Id == id, ct);
-        return venta is null ? Results.NotFound() : Results.Ok(ToVisibleDto(venta, user));
+        if (venta is null) return Results.NotFound();
+        var dto = ToVisibleDto(venta, user);
+        if (!PuedeVerMontos(user)) return Results.Ok(dto);
+        return Results.Ok(dto with { PartesEntrega = await VentaService.Partes(db, venta.SucursalId, await VentaService.EntregaActual(db, id, ct), ct) });
     }
 
     private static async Task<object> Filters(ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
@@ -645,7 +718,9 @@ public static class VentaEndpoints
 
         // La sucursal y el depósito no se cambian al editar: mover stock requiere un circuito específico.
         request = request with { SucursalId = venta.SucursalId, DepositoId = venta.DepositoId };
-        try { request = await VentaService.ResolverCajaEntrega(db, venta.SucursalId, request, venta.CuentaCajaEntregaId, ct); }
+        var entregaActual = await VentaService.EntregaActual(db, id, ct);
+        List<ParteResuelta>? partesEntrega;
+        try { (request, partesEntrega) = await VentaService.ResolverEntrega(db, venta.SucursalId, request, venta, entregaActual, ct); }
         catch (ValidationException exception)
         {
             return Results.ValidationProblem(exception.Errors.GroupBy(x => x.PropertyName)
@@ -686,7 +761,12 @@ public static class VentaEndpoints
 
         var hasPaidInstallments = await db.Cuotas.AnyAsync(x => x.VentaId == id && x.ImportePagado > 0, ct);
         if (hasPaidInstallments)
+        {
+            if (entregaActual.Count > 0 && request.MontoEntrega == venta.MontoEntrega && !VentaService.MismasPartes(entregaActual, partesEntrega))
+                return Results.Conflict(new { message = "Esta venta tiene cuotas cobradas. Anulá los cobros de las cuotas para poder modificar importes, productos o la forma de pago." });
+            if (entregaActual.Count > 1) request = request with { CuentaCajaEntregaId = venta.CuentaCajaEntregaId };
             return await UpdateDateOrColorPreservingPayments(venta, request, db, ct);
+        }
 
         var activeCharges = await db.CobrosVenta.Where(x => x.VentaId == id && !x.Anulado).SumAsync(x => (decimal?)x.ImporteUsd, ct) ?? 0m;
         if (request.FormaPago == FormaPago.Cuotas && activeCharges > 0)
@@ -735,7 +815,10 @@ public static class VentaEndpoints
             }
 
             // ExecuteDelete evita conflictos entre cuotas eliminadas y las nuevas con el mismo número.
-            await db.MovimientosCaja.Where(x => x.VentaId == id && x.CuotaId == null && x.CobroVentaId == null).ExecuteDeleteAsync(ct);
+            // Entrega ya dividida sin cambios (partesEntrega null): se conservan sus movimientos, salvo que se cancele la venta.
+            var conservarEntrega = partesEntrega is null && request.Estado != EstadoVenta.Cancelada;
+            if (!conservarEntrega)
+                await db.MovimientosCaja.Where(x => x.VentaId == id && x.CuotaId == null && x.CobroVentaId == null).ExecuteDeleteAsync(ct);
             await db.Cuotas.Where(x => x.VentaId == id).ExecuteDeleteAsync(ct);
 
             var updated = new Venta { Id = id };
@@ -787,8 +870,8 @@ public static class VentaEndpoints
             if (updated.Estado == EstadoVenta.Cancelada)
                 await CancelSaleData(id, user, db, ct);
 
-            if (request.MontoEntrega > 0 && updated.Estado != EstadoVenta.Cancelada)
-                db.MovimientosCaja.Add(VentaService.CreateCashMovement(updated));
+            if (request.MontoEntrega > 0 && updated.Estado != EstadoVenta.Cancelada && partesEntrega is { Count: > 0 })
+                db.MovimientosCaja.AddRange(VentaService.CreateCashMovements(updated, partesEntrega));
 
             if (consumeStock)
                 db.MovimientosStock.AddRange(VentaService.CreateStockMovements(updated, stockLines,

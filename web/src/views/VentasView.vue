@@ -27,6 +27,8 @@ import { condicionIvaLabels } from "@/shared/fiscal";
 import { importeEnPesos, validarCotizacion, type MonedaCaja } from "@/monedaCaja";
 import { equivalenteArs, saldoVenta } from '@/ventaSaldo';
 import { cajaPorDefecto, medioPagoPorCaja, opcionesCaja, requiereCotizacion, useCuentasCaja } from '@/cuentasCaja';
+import PagoPorCajas from '@/shared/components/PagoPorCajas.vue';
+import { filasIniciales, medioPagoSugerido, pagosPayload, requiereCotizacionPagos, resumenPago, textoPartes, type FilaPago } from '@/pagoPorCajas';
 
 const items = ref<any[]>([]),
   clientes = ref<any[]>([]),
@@ -67,7 +69,14 @@ const cobroForm = ref({ importeUsd: 0, fechaCobro: isoDate(), monedaCobro: 'USD'
 const cajaCobro = computed(() => buscarCaja(cobroForm.value.cuentaCajaId));
 const anularId = ref<string | null>(null);
 const motivoAnulacion = ref('');
-const medioPagoOptions = ['Efectivo', 'Transferencia', 'Cheque', 'Tarjeta', 'Otros'];
+const mediosBase = ['Efectivo', 'Transferencia', 'Cheque', 'Tarjeta', 'Otros'];
+// "Efectivo + Transferencia" aparece cuando se sugiere por un cobro repartido en cajas de distinto tipo.
+const medioPagoOptions = computed(() => mediosBase.includes(cobroForm.value.medioPago) || !cobroForm.value.medioPago
+  ? mediosBase : [...mediosBase, cobroForm.value.medioPago]);
+// Partes del cobro de saldo y de la entrega (con varias cajas).
+const filasCobro = ref<FilaPago[]>([]);
+const filasEntrega = ref<FilaPago[]>([]);
+const guardandoVenta = ref(false);
 const blankRemito = () => ({
   receptorNombre: "",
   receptorDomicilio: "",
@@ -229,12 +238,19 @@ function openNew() {
   editingId.value = null;
   editingOriginal.value = null;
   form.value = { ...blank(), cuentaCajaEntregaId: usaCuentasCaja.value ? cajaPorDefecto(cuentasCaja.value) : null };
+  filasEntrega.value = filasIniciales(0, cuentasCaja.value);
   totalEdited.value = false;
   error.value = "";
   show.value = true;
 }
 
-function edit(v: any) {
+async function edit(v: any) {
+  // Con varias cajas, la entrega puede estar repartida: se traen sus partes.
+  let partes: any[] | null = null;
+  if (usaCuentasCaja.value) {
+    try { partes = (await http.get(`/ventas/${v.id}`)).data?.partesEntrega ?? null; } catch { partes = null; }
+  }
+  filasEntrega.value = filasIniciales(v.montoEntrega ?? 0, cuentasCaja.value, partes);
   editingId.value = v.id;
   editingOriginal.value = v;
   form.value = {
@@ -266,8 +282,18 @@ function edit(v: any) {
 }
 
 async function save() {
-  const currencyError = validarCotizacion(form.value.monedaEntrega, form.value.cotizacionEntrega);
-  if (currencyError) { error.value = currencyError; return; }
+  if (guardandoVenta.value) return;
+  const dividida = usaCuentasCaja.value && form.value.montoEntrega > 0;
+  if (dividida) {
+    const problema = resumenPago(filasEntrega.value, form.value.montoEntrega).error;
+    if (problema) { error.value = problema; return; }
+    if (requiereCotizacionPagos(filasEntrega.value, cuentasCaja.value) && !(form.value.cotizacionEntrega && form.value.cotizacionEntrega > 0)) {
+      error.value = 'Ingresá la cotización del dólar con la que se cobró en pesos.'; return;
+    }
+  } else {
+    const currencyError = validarCotizacion(form.value.monedaEntrega, form.value.cotizacionEntrega);
+    if (currencyError) { error.value = currencyError; return; }
+  }
   const activeCharges = Math.max(0, Number(editingOriginal.value?.cobradoUsd ?? 0) - Number(editingOriginal.value?.montoEntrega ?? 0));
   if (editingId.value && editingOriginal.value?.estado !== 'Cancelada' && form.value.estado === 'Cancelada' && activeCharges > 0) {
     const confirmed = await confirmAction({
@@ -278,13 +304,19 @@ async function save() {
     });
     if (!confirmed) return;
   }
+  const payload = dividida ? {
+    ...form.value, pagosEntrega: pagosPayload(filasEntrega.value), cuentaCajaEntregaId: null, monedaEntrega: null,
+    cotizacionEntrega: requiereCotizacionPagos(filasEntrega.value, cuentasCaja.value) ? form.value.cotizacionEntrega : null,
+  } : form.value;
+  guardandoVenta.value = true;
   try {
     editingId.value
-      ? await http.put(`/ventas/${editingId.value}`, form.value)
-      : await http.post("/ventas", form.value);
+      ? await http.put(`/ventas/${editingId.value}`, payload)
+      : await http.post("/ventas", payload);
     show.value = false;
     await loadSales();
   } catch (e) { error.value = apiErrorMessage(e, "Revisá los datos ingresados."); }
+  finally { guardandoVenta.value = false; }
 }
 watch(() => form.value.cuentaCajaEntregaId, id => {
   const caja = buscarCaja(id);
@@ -334,20 +366,30 @@ async function openCobros(v: any) {
   await loadCobros();
   const caja = usaCuentasCaja.value ? buscarCaja(cajaPorDefecto(cuentasCaja.value)) : null;
   cobroForm.value = { importeUsd: cobrosData.value?.saldoUsd ?? 0, fechaCobro: isoDate(), monedaCobro: caja?.moneda ?? 'USD', cotizacion: cobrosData.value?.cotizacionReferencia ?? blueVenta.value, medioPago: caja ? medioPagoPorCaja(caja) : 'Efectivo', observaciones: '', cuentaCajaId: caja?.id ?? null };
+  filasCobro.value = filasIniciales(cobroForm.value.importeUsd, cuentasCaja.value);
+  if (usaCuentasCaja.value) cobroForm.value.medioPago = medioPagoSugerido(filasCobro.value, cuentasCaja.value);
 }
 async function registrarCobro() {
   if (!cobroSale.value || cobrosSaving.value) return;
   if (cobroForm.value.fechaCobro < cobroSale.value.fechaVenta || cobroForm.value.fechaCobro > isoDate()) {
     cobrosError.value = 'La fecha del cobro no puede ser anterior a la venta ni futura.'; return;
   }
+  if (usaCuentasCaja.value) {
+    const problema = resumenPago(filasCobro.value, cobroForm.value.importeUsd).error;
+    if (problema) { cobrosError.value = problema; return; }
+    if (requiereCotizacionPagos(filasCobro.value, cuentasCaja.value) && !(cobroForm.value.cotizacion && cobroForm.value.cotizacion > 0)) {
+      cobrosError.value = 'Ingresá la cotización del dólar con la que se cobró en pesos.'; return;
+    }
+  }
   cobrosSaving.value = true; cobrosError.value = '';
   try {
-    const { cuentaCajaId, ...cobro } = cobroForm.value;
+    const { cuentaCajaId, monedaCobro, ...cobro } = cobroForm.value;
     const created = (await http.post(`/ventas/${cobroSale.value.id}/cobros`, usaCuentasCaja.value
-      ? { ...cobro, cuentaCajaId, cotizacion: requiereCotizacion(cajaCobro.value) ? cobro.cotizacion : null }
-      : cobro)).data;
+      ? { ...cobro, pagos: pagosPayload(filasCobro.value), cotizacion: requiereCotizacionPagos(filasCobro.value, cuentasCaja.value) ? cobro.cotizacion : null }
+      : { ...cobro, monedaCobro })).data;
     await Promise.all([loadCobros(), loadSales()]);
     cobroForm.value = { ...cobroForm.value, importeUsd: cobrosData.value?.saldoUsd ?? 0, fechaCobro: isoDate(), observaciones: '' };
+    filasCobro.value = filasIniciales(cobroForm.value.importeUsd, cuentasCaja.value);
     notify(`Cobro registrado. Recibo N° ${String(created.numeroRecibo).padStart(8, '0')}.`, 'success');
   } catch (e) { cobrosError.value = apiErrorMessage(e, 'No se pudo registrar el cobro.'); }
   finally { cobrosSaving.value = false; }
@@ -706,15 +748,15 @@ onMounted(load);
             />
             <small class="text-color-secondary">Se registra automáticamente como ingreso en Caja.</small>
           </div>
-          <div v-if="usaCuentasCaja" class="field col-12 md:col-6">
-            <label for="cajaEntregaEdicion">Caja</label>
-            <Select input-id="cajaEntregaEdicion" v-model="form.cuentaCajaEntregaId" :options="opcionesCajaCobro" option-label="etiqueta" option-value="id" />
+          <div v-if="usaCuentasCaja && form.montoEntrega > 0" class="field col-12">
+            <PagoPorCajas v-model:filas="filasEntrega" v-model:cotizacion="form.cotizacionEntrega" :total="form.montoEntrega"
+              :cuentas="opcionesCajaCobro" :cotizacion-sugerida="form.cotizacionVenta ?? blueVenta" id-prefix="entrega-edicion" />
           </div>
-          <div v-else class="field col-12 md:col-6">
+          <div v-else-if="!usaCuentasCaja" class="field col-12 md:col-6">
             <label>Cobrado en</label>
             <Select v-model="form.monedaEntrega" :options="currencyOptions" option-label="label" option-value="value" />
           </div>
-          <div v-if="form.monedaEntrega === 'ARS'" class="field col-12 md:col-6">
+          <div v-if="!usaCuentasCaja && form.monedaEntrega === 'ARS'" class="field col-12 md:col-6">
             <label>Cotización (ARS por USD)</label>
             <InputNumber v-model="form.cotizacionEntrega" :min="0.0001" :min-fraction-digits="2" :max-fraction-digits="4" required />
             <small v-if="entregaPesos !== null" class="text-color-secondary">Equivale a ARS {{ entregaPesos.toLocaleString('es-AR', { minimumFractionDigits: 2 }) }}</small>
@@ -871,9 +913,12 @@ onMounted(load);
         <div class="surface-200 border-round overflow-hidden" style="height:.65rem"><div class="bg-green-500 h-full" :style="{ width: `${Math.min(100, cobrosData.precioTotalUsd ? cobrosData.cobradoUsd / cobrosData.precioTotalUsd * 100 : 0)}%` }" /></div>
         <Message v-if="!cobrosData.seguimientoSaldo" severity="warn" :closable="false">Esta venta no tiene seguimiento de saldo.<AppButton v-if="auth.can('ventas', 'editar')" label="Controlar saldo de esta venta" size="small" class="ml-2" @click="activarSeguimiento" /></Message>
         <div class="table-panel">
-          <DataTable :value="[...(cobrosData.entrega.montoUsd > 0 ? [{ id:'entrega', fechaCobro:cobrosData.entrega.fecha, importeUsd:cobrosData.entrega.montoUsd, importeMonedaCobro:cobrosData.entrega.importeMoneda, monedaCobro:cobrosData.entrega.moneda, cotizacion:cobrosData.entrega.cotizacion, cuentaNombre:cobrosData.entrega.cuentaNombre, medioPago:'Entrega inicial', inicial:true }] : []), ...cobrosData.cobros]" striped-rows>
+          <DataTable :value="[...(cobrosData.entrega.montoUsd > 0 ? [{ id:'entrega', fechaCobro:cobrosData.entrega.fecha, importeUsd:cobrosData.entrega.montoUsd, importeMonedaCobro:cobrosData.entrega.importeMoneda, monedaCobro:cobrosData.entrega.moneda, cotizacion:cobrosData.entrega.cotizacion, cuentaNombre:cobrosData.entrega.cuentaNombre, partes:cobrosData.entrega.partes, medioPago:'Entrega inicial', inicial:true }] : []), ...cobrosData.cobros]" striped-rows>
             <Column field="fechaCobro" header="Fecha" /><Column field="medioPago" header="Concepto / medio" />
-            <Column v-if="usaCuentasCaja" field="cuentaNombre" header="Caja" />
+            <Column v-if="usaCuentasCaja" header="Caja" body-class="cell-wrap"><template #body="{ data:c }">
+              <span v-if="(c.partes?.length ?? 0) > 1" :title="textoPartes(c.partes)">{{ textoPartes(c.partes) }}</span>
+              <span v-else>{{ c.cuentaNombre }}</span>
+            </template></Column>
             <Column header="Recibido"><template #body="{ data:c }">{{ c.monedaCobro }} {{ Number(c.importeMonedaCobro).toLocaleString('es-AR', { minimumFractionDigits:2, maximumFractionDigits:2 }) }}</template></Column>
             <Column header="USD aplicado"><template #body="{ data:c }"><span :class="{ 'line-through text-color-secondary':c.anulado }">{{ money(c.importeUsd) }}</span></template></Column>
             <Column header="Cotización"><template #body="{ data:c }">{{ c.cotizacion ? Number(c.cotizacion).toLocaleString('es-AR') : '—' }}</template></Column>
@@ -887,14 +932,16 @@ onMounted(load);
           <div class="grid formgrid p-fluid">
             <div class="field col-12 md:col-3"><label>Importe USD</label><InputNumber v-model="cobroForm.importeUsd" :min="0.01" :max="cobrosData.saldoUsd" :min-fraction-digits="2" :max-fraction-digits="2" locale="es-AR" required /></div>
             <div class="field col-12 md:col-3"><label>Fecha</label><AppDatePicker v-model="cobroForm.fechaCobro" :min-date="cobroSale?.fechaVenta" :max-date="isoDate()" required /></div>
-            <div v-if="usaCuentasCaja" class="field col-12 md:col-3"><label for="cajaCobro">Caja</label><Select input-id="cajaCobro" v-model="cobroForm.cuentaCajaId" :options="opcionesCajaCobro" option-label="etiqueta" option-value="id" /></div>
+            <div v-if="usaCuentasCaja" class="field col-12 md:col-6"><PagoPorCajas v-model:filas="filasCobro" v-model:cotizacion="cobroForm.cotizacion"
+              :total="cobroForm.importeUsd" :cuentas="opcionesCajaCobro" :cotizacion-sugerida="cobrosData.cotizacionReferencia ?? blueVenta" id-prefix="cobro"
+              @medio="(m: string) => cobroForm.medioPago = m" /></div>
             <div v-else class="field col-12 md:col-3"><label>Cobrado en</label><Select v-model="cobroForm.monedaCobro" :options="currencyOptions" option-label="label" option-value="value" /></div>
-            <div v-if="!usaCuentasCaja || requiereCotizacion(cajaCobro)" class="field col-12 md:col-3"><label>Cotización</label><InputNumber v-model="cobroForm.cotizacion" :min="0.01" :min-fraction-digits="2" :max-fraction-digits="4" locale="es-AR" /><small v-if="pesosACobrar !== null">Pesos a cobrar: ARS {{ pesosACobrar.toLocaleString('es-AR', { minimumFractionDigits:2, maximumFractionDigits:2 }) }}</small></div>
+            <div v-if="!usaCuentasCaja" class="field col-12 md:col-3"><label>Cotización</label><InputNumber v-model="cobroForm.cotizacion" :min="0.01" :min-fraction-digits="2" :max-fraction-digits="4" locale="es-AR" /><small v-if="pesosACobrar !== null">Pesos a cobrar: ARS {{ pesosACobrar.toLocaleString('es-AR', { minimumFractionDigits:2, maximumFractionDigits:2 }) }}</small></div>
             <div class="field col-12 md:col-4"><label>Medio de pago</label><Select v-model="cobroForm.medioPago" :options="medioPagoOptions" /></div>
             <div class="field col-12 md:col-8"><label>Observación</label><InputText v-model="cobroForm.observaciones" maxlength="500" /></div>
           </div>
-          <small v-if="!usaCuentasCaja || requiereCotizacion(cajaCobro)" class="block mb-2">Si cargás un cobro de días anteriores, ajustá la cotización a la de ese día.</small>
-          <div class="text-right"><AppButton type="submit" label="Registrar cobro" :loading="cobrosSaving" /></div>
+          <small v-if="!usaCuentasCaja || requiereCotizacionPagos(filasCobro, cuentasCaja)" class="block mb-2">Si cargás un cobro de días anteriores, ajustá la cotización a la de ese día.</small>
+          <div class="text-right"><AppButton type="submit" label="Registrar cobro" :loading="cobrosSaving" :disabled="cobrosSaving" /></div>
         </form>
         <form v-if="anularId" class="card p-3" @submit.prevent="anularCobro"><label>Motivo de anulación</label><Textarea v-model="motivoAnulacion" rows="2" maxlength="500" class="w-full mb-2" required /><div class="text-right"><AppButton label="Confirmar anulación" severity="danger" type="submit" /></div></form>
       </div>

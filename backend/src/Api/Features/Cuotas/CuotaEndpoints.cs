@@ -17,7 +17,8 @@ namespace Api.Features.Cuotas;
 
 // El operador ingresa Importe en USD; para ARS el servidor calcula los pesos con la cotización indicada.
 public record PagoRequest(decimal Importe, string MedioPago, DateOnly FechaPago,
-    MonedaCaja? MonedaCobro = null, decimal? Cotizacion = null, Guid? CuentaCajaId = null);
+    MonedaCaja? MonedaCobro = null, decimal? Cotizacion = null, Guid? CuentaCajaId = null,
+    IReadOnlyList<PagoParteRequest>? Pagos = null);
 public record ActualizarVencimientoRequest(DateOnly FechaVencimiento);
 
 public static class CuotaEndpoints
@@ -112,15 +113,28 @@ public static class CuotaEndpoints
         var cuotaBranch = await VisibleQuery(db.Cuotas.AsNoTracking(), user).Where(x => x.Id == id)
             .Select(x => (Guid?)x.SucursalId).SingleOrDefaultAsync(ct);
         if (cuotaBranch is null) return Results.NotFound();
-        var resuelta = await CuentasCajaService.ResolverCaja(db, cuotaBranch.Value, request.CuentaCajaId, request.MonedaCobro, ct);
-        if (resuelta.Error is not null)
-            return Results.ValidationProblem(new Dictionary<string, string[]> { ["cuentaCajaId"] = [resuelta.Error] });
-        var moneda = resuelta.Cuenta!.Moneda;
-        var currencyError = MonedaCajaService.Validate(moneda, request.Cotizacion);
-        if (currencyError is not null)
-            return Results.ValidationProblem(new Dictionary<string, string[]> { ["cotizacion"] = [currencyError] });
-        if (db.Entry(resuelta.Cuenta).State == EntityState.Added) await db.SaveChangesAsync(ct);
-        var cuentaId = resuelta.Cuenta.Id;
+        // Con Pagos: pago dividido en cajas (sobre el total Importe). Sin Pagos: una sola caja (Fase 1).
+        IReadOnlyList<ParteResuelta> partes;
+        if (request.Pagos is { Count: > 0 } pagos)
+        {
+            var r = await CuentasCajaService.ResolverPartes(db, cuotaBranch.Value, pagos, request.Importe, request.Cotizacion, ct);
+            if (r.Error is not null) return Results.ValidationProblem(new Dictionary<string, string[]> { [r.Campo] = [r.Error] });
+            partes = r.Partes;
+        }
+        else
+        {
+            var resuelta = await CuentasCajaService.ResolverCaja(db, cuotaBranch.Value, request.CuentaCajaId, request.MonedaCobro, ct);
+            if (resuelta.Error is not null)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["cuentaCajaId"] = [resuelta.Error] });
+            var currencyError = MonedaCajaService.Validate(resuelta.Cuenta!.Moneda, request.Cotizacion);
+            if (currencyError is not null)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["cotizacion"] = [currencyError] });
+            if (request.Importe > 0)
+                partes = [CuentasCajaService.UnaParte(resuelta.Cuenta, request.Importe,
+                    resuelta.Cuenta.Moneda == MonedaCaja.ARS ? request.Cotizacion : null)];
+            else partes = [];
+        }
+        await CuentasCajaService.GuardarCajasNuevas(db, partes, ct);
         var strategy = db.Database.CreateExecutionStrategy();
         var attempt = 0;
         return await strategy.ExecuteAsync(async () =>
@@ -151,13 +165,13 @@ public static class CuotaEndpoints
             var ultimoNumeroRecibo = await db.MovimientosCaja
                 .Where(x => x.SucursalId == cuota.SucursalId && x.NumeroRecibo != null)
                 .MaxAsync(x => (int?)x.NumeroRecibo, ct) ?? 0;
-            db.MovimientosCaja.Add(new MovimientoCaja { Tipo = TipoMovimiento.Ingreso, Fecha = DateTimeOffset.UtcNow,
-                Monto = request.Importe, Concepto = $"Pago cuota {cuota.Numero}", Usuario = UserName(user),
-                MonedaCobro = moneda, CuentaCajaId = cuentaId,
-                ImporteMonedaCobro = MonedaCajaService.ImporteCobrado(request.Importe, moneda, request.Cotizacion),
-                CotizacionAplicada = moneda == MonedaCaja.ARS ? request.Cotizacion : null,
-                CuotaId = cuota.Id, VentaId = cuota.VentaId, SucursalId = cuota.SucursalId,
-                NumeroRecibo = NextReceiptNumber(ultimoNumeroRecibo) });
+            // El recálculo (o no) ya se aplicó una vez sobre el total; ahora un ingreso por caja, recibo solo en la primera.
+            var usuario = UserName(user);
+            db.MovimientosCaja.AddRange(CuentasCajaService.Ingresos(partes, () => new MovimientoCaja
+            {
+                Fecha = DateTimeOffset.UtcNow, Concepto = $"Pago cuota {cuota.Numero}", Usuario = usuario,
+                CuotaId = cuota.Id, VentaId = cuota.VentaId, SucursalId = cuota.SucursalId
+            }, NextReceiptNumber(ultimoNumeroRecibo)));
             await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct);
             return Results.Ok(new { cuota.Id, cuota.ImportePagado, cuota.Estado });
         });
@@ -238,15 +252,23 @@ public static class CuotaEndpoints
 
         var movimiento = await db.MovimientosCaja.AsNoTracking()
             .Where(x => x.CuotaId == id && x.Tipo == TipoMovimiento.Ingreso)
-            .OrderByDescending(x => x.CreatedAt)
+            .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.NumeroRecibo != null)
             .FirstOrDefaultAsync(ct);
         if (movimiento is null) return null;
+        // Pago dividido: el acto son todas las partes del grupo; el número de recibo está en la primera.
+        var partesActo = movimiento.GrupoPagoId.HasValue
+            ? await db.MovimientosCaja.AsNoTracking()
+                .Where(x => x.GrupoPagoId == movimiento.GrupoPagoId && x.Tipo == TipoMovimiento.Ingreso)
+                .OrderBy(x => x.Fecha).ToListAsync(ct)
+            : [movimiento];
+        var partesRecibo = await ReciboDataFactory.Partes(db, partesActo, ct);
+        if (partesRecibo is not null) movimiento = partesActo.FirstOrDefault(x => x.NumeroRecibo != null) ?? partesActo[0];
 
         var sucursal = cuota.Sucursal!;
         var branding = await brandingService.GetAsync(sucursal.Id, ct);
         if (branding is null) return null;
         var cliente = cuota.Venta.Cliente;
-        var dolarBlue = movimiento.MonedaCobro == MonedaCaja.USD ? await dolarBlueService.GetAsync(ct) : null;
+        var dolarBlue = partesActo.All(x => x.MonedaCobro == MonedaCaja.USD) ? await dolarBlueService.GetAsync(ct) : null;
 
         return new ReciboData(
             SucursalId: sucursal.Id,
@@ -271,7 +293,8 @@ public static class CuotaEndpoints
                 CotizacionAplicada: movimiento.CotizacionAplicada,
                 Caja: sucursal.UsaCuentasCaja
                     ? await db.CuentasCaja.IgnoreQueryFilters().Where(x => x.Id == movimiento.CuentaCajaId).Select(x => x.Nombre).SingleOrDefaultAsync(ct)
-                    : null));
+                    : null,
+                Partes: partesRecibo));
     }
 
     private static async Task<IResult> GenerarRecibo(
@@ -325,10 +348,24 @@ internal sealed record ReciboCuotaDto(int Numero, int? TotalCuotas, string Produ
 internal sealed record ReciboPagoDto(
     decimal Importe, string MedioPago, string ImporteEnLetras, decimal? CotizacionDolarBlueVenta,
     MonedaCaja MonedaCobro = MonedaCaja.USD, decimal ImporteMonedaCobro = 0, decimal? CotizacionAplicada = null,
-    string? Caja = null);
+    string? Caja = null, IReadOnlyList<ReciboPagoParteDto>? Partes = null);
+
+/// <summary>Una parte de un cobro dividido en cajas, para el recibo.</summary>
+internal sealed record ReciboPagoParteDto(string Caja, MonedaCaja Moneda, decimal ImporteUsd, decimal ImporteMoneda, decimal? Cotizacion);
 
 internal static class ReciboDataFactory
 {
+    /// <summary>Partes del acto para el recibo; null si el cobro fue a una sola caja (recibo idéntico al de siempre).</summary>
+    public static async Task<List<ReciboPagoParteDto>?> Partes(AppDbContext db, IReadOnlyList<MovimientoCaja> ingresos, CancellationToken ct)
+    {
+        if (ingresos.Count < 2) return null;
+        var ids = ingresos.Select(x => x.CuentaCajaId).Distinct().ToList();
+        var nombres = await db.CuentasCaja.IgnoreQueryFilters().AsNoTracking().Where(x => ids.Contains(x.Id))
+            .ToDictionaryAsync(x => x.Id, x => x.Nombre, ct);
+        return ingresos.Select(x => new ReciboPagoParteDto(nombres.GetValueOrDefault(x.CuentaCajaId) ?? "Caja", x.MonedaCobro,
+            x.Monto, x.ImporteMonedaCobro, x.CotizacionAplicada)).ToList();
+    }
+
     public static ReciboEmisorDto Emisor(Sucursal sucursal, SucursalBranding branding) => new(
         branding.RazonSocial, branding.Domicilio, branding.Localidad, branding.Telefono,
         branding.Email, branding.Cuit, sucursal.InicioActividades?.ToString("dd/MM/yyyy") ?? "",
@@ -353,6 +390,10 @@ internal static class CuotaReciboPdf
         System.Globalization.CultureInfo.GetCultureInfo("es-AR");
 
     private static string M(decimal v) => $"USD {v.ToString("N2", Ars)}";
+
+    internal static string LineaParte(ReciboPagoParteDto parte) => parte.Moneda == MonedaCaja.ARS
+        ? $"{parte.Caja} — ARS {parte.ImporteMoneda.ToString("N2", Ars)} (cotización {parte.Cotizacion?.ToString("N2", Ars)})"
+        : $"{parte.Caja} — USD {parte.ImporteUsd.ToString("N2", Ars)}";
 
     private static string Cotizacion(decimal? venta) => venta.HasValue
         ? $"El cambio del dólar es de ARS {venta.Value.ToString("N2", Ars)} por USD según el momento de emitir el comprobante."
@@ -489,13 +530,27 @@ internal static class CuotaReciboPdf
                     r.ConstantItem(115).Padding(5).AlignRight().Text(M(d.Pago.Importe)).Bold();
                 });
 
-                var exchangeText = d.Pago.MonedaCobro == MonedaCaja.ARS
-                    ? $"Cobrado en pesos: ARS {d.Pago.ImporteMonedaCobro:N2} (cotización {d.Pago.CotizacionAplicada:N4})"
-                    : Cotizacion(d.Pago.CotizacionDolarBlueVenta);
-                main.Item().BorderBottom(1).BorderColor(Colors.Grey.Lighten1)
-                    .Padding(5).Text(exchangeText).FontSize(8);
+                if (d.Pago.Partes is { Count: > 1 } partes)
+                {
+                    // Cobro dividido: una línea por caja. Con pesos de por medio ya hay cotización real (sin leyenda del blue).
+                    main.Item().BorderBottom(1).BorderColor(Colors.Grey.Lighten1).Padding(5).Text("FORMA DE COBRO").FontSize(8).Bold();
+                    foreach (var parte in partes)
+                        main.Item().BorderBottom(1).BorderColor(Colors.Grey.Lighten1).PaddingHorizontal(5).PaddingVertical(3)
+                            .Text(LineaParte(parte)).FontSize(8);
+                    if (partes.All(x => x.Moneda == MonedaCaja.USD))
+                        main.Item().BorderBottom(1).BorderColor(Colors.Grey.Lighten1)
+                            .Padding(5).Text(Cotizacion(d.Pago.CotizacionDolarBlueVenta)).FontSize(8);
+                }
+                else
+                {
+                    var exchangeText = d.Pago.MonedaCobro == MonedaCaja.ARS
+                        ? $"Cobrado en pesos: ARS {d.Pago.ImporteMonedaCobro:N2} (cotización {d.Pago.CotizacionAplicada:N4})"
+                        : Cotizacion(d.Pago.CotizacionDolarBlueVenta);
+                    main.Item().BorderBottom(1).BorderColor(Colors.Grey.Lighten1)
+                        .Padding(5).Text(exchangeText).FontSize(8);
+                }
 
-                if (!string.IsNullOrWhiteSpace(d.Pago.Caja))
+                if (d.Pago.Partes is not { Count: > 1 } && !string.IsNullOrWhiteSpace(d.Pago.Caja))
                     main.Item().BorderBottom(1).BorderColor(Colors.Grey.Lighten1)
                         .Padding(5).Text($"Caja: {d.Pago.Caja}").FontSize(8);
 

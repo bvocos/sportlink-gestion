@@ -11,6 +11,18 @@ public sealed record CajaResuelta(CuentaCaja? Cuenta, string? Error)
     public static CajaResuelta Falla(string error) => new(null, error);
 }
 
+/// <summary>Una parte de un cobro dividido: la caja y lo que entra en ella, en USD.</summary>
+public sealed record PagoParteRequest(Guid CuentaCajaId, decimal ImporteUsd);
+
+/// <summary>Parte ya validada: caja, USD, importe en la moneda de la caja y cotización (solo en pesos).</summary>
+public sealed record ParteResuelta(CuentaCaja Cuenta, decimal ImporteUsd, decimal ImporteMoneda, decimal? Cotizacion);
+
+/// <summary>Partes de un cobro o el error (400) con el campo al que corresponde.</summary>
+public sealed record PartesResueltas(IReadOnlyList<ParteResuelta> Partes, decimal? Cotizacion, string? Error, string Campo = "pagos")
+{
+    public static PartesResueltas Falla(string error, string campo = "pagos") => new([], null, error, campo);
+}
+
 /// <summary>Importes de una transferencia entre cajas: lo que sale del origen, lo que entra al destino y el equivalente USD de ambas patas.</summary>
 public sealed record ImportesTransferencia(decimal MontoUsd, decimal ImporteOrigen, decimal ImporteDestino);
 
@@ -112,6 +124,74 @@ public static class CuentasCajaService
             (MonedaCaja.ARS, MonedaCaja.USD) => new(Redondear(importe / cotizacion.Value), importeOrigen, Redondear(importe / cotizacion.Value)),
             _ => new(Redondear(importe / cotizacion.Value), importeOrigen, importeOrigen)
         };
+    }
+
+    public const string ImporteParteInvalido = "Cada caja debe tener un importe mayor que cero, con hasta 2 decimales.";
+    public const string CajaRepetida = "No repitas la misma caja en un cobro.";
+    public static string SumaNoCoincide(decimal suma, decimal total) =>
+        $"La suma de las cajas (USD {suma.ToString("N2", EsAr)}) no coincide con el total (USD {total.ToString("N2", EsAr)}).";
+    private static readonly System.Globalization.CultureInfo EsAr = System.Globalization.CultureInfo.GetCultureInfo("es-AR");
+
+    /// <summary>
+    /// Validador único de un cobro dividido en cajas (entrega inicial, cobro de saldo, pago de cuota).
+    /// Cada parte va en USD; las partes en pesos usan la única cotización del cobro. La suma debe ser exactamente el total.
+    /// Con dos o más partes la sucursal debe trabajar con varias cajas.
+    /// </summary>
+    public static async Task<PartesResueltas> ResolverPartes(AppDbContext db, Guid sucursalId, IReadOnlyList<PagoParteRequest> pagos,
+        decimal totalUsd, decimal? cotizacion, CancellationToken ct = default)
+    {
+        if (pagos.Count == 0) return PartesResueltas.Falla("Indicá en qué cajas se cobra.");
+        if (pagos.Count > 1 && !await UsaCuentasCaja(db, sucursalId, ct)) return PartesResueltas.Falla(SucursalSinCuentas);
+        if (pagos.Any(x => x.ImporteUsd <= 0 || decimal.Round(x.ImporteUsd, 2) != x.ImporteUsd))
+            return PartesResueltas.Falla(ImporteParteInvalido);
+        if (pagos.Select(x => x.CuentaCajaId).Distinct().Count() != pagos.Count) return PartesResueltas.Falla(CajaRepetida);
+        var cuentas = new List<CuentaCaja>();
+        foreach (var pago in pagos)
+        {
+            var resuelta = await ResolverCaja(db, sucursalId, pago.CuentaCajaId, null, ct);
+            if (resuelta.Error is not null) return PartesResueltas.Falla(resuelta.Error);
+            cuentas.Add(resuelta.Cuenta!);
+        }
+        var suma = pagos.Sum(x => x.ImporteUsd);
+        if (suma != totalUsd) return PartesResueltas.Falla(SumaNoCoincide(suma, totalUsd));
+        var conPesos = cuentas.Any(x => x.Moneda == MonedaCaja.ARS);
+        var error = conPesos ? MonedaCajaService.Validate(MonedaCaja.ARS, cotizacion) : null;
+        if (error is not null) return PartesResueltas.Falla(error, "cotizacion");
+        var cot = conPesos ? cotizacion : null;
+        var partes = pagos.Select((x, i) => new ParteResuelta(cuentas[i], x.ImporteUsd,
+            MonedaCajaService.ImporteCobrado(x.ImporteUsd, cuentas[i].Moneda, cot),
+            cuentas[i].Moneda == MonedaCaja.ARS ? cot : null)).ToList();
+        return new(partes, cot, null);
+    }
+
+    /// <summary>Un cobro de una sola caja (Fase 1) expresado como una parte.</summary>
+    public static ParteResuelta UnaParte(CuentaCaja cuenta, decimal totalUsd, decimal? cotizacion) => new(cuenta, totalUsd,
+        MonedaCajaService.ImporteCobrado(totalUsd, cuenta.Moneda, cotizacion), cuenta.Moneda == MonedaCaja.ARS ? cotizacion : null);
+
+    /// <summary>
+    /// Un ingreso de caja por parte, todos con el mismo GrupoPagoId. El número de recibo va solo en la primera parte
+    /// (así el índice único de recibos por sucursal sigue valiendo).
+    /// </summary>
+    public static List<MovimientoCaja> Ingresos(IReadOnlyList<ParteResuelta> partes, Func<MovimientoCaja> plantilla, int? numeroRecibo = null)
+    {
+        var grupo = Guid.NewGuid();
+        return partes.Select((p, i) =>
+        {
+            var m = plantilla();
+            m.Tipo = TipoMovimiento.Ingreso; m.GrupoPagoId = grupo; m.CuentaCajaId = p.Cuenta.Id;
+            m.Monto = p.ImporteUsd; m.MonedaCobro = p.Cuenta.Moneda; m.ImporteMonedaCobro = p.ImporteMoneda;
+            m.CotizacionAplicada = p.Cotizacion; m.NumeroRecibo = i == 0 ? numeroRecibo : null;
+            // Las partes se guardan juntas: 1 µs de diferencia en Fecha conserva el orden en que se cargaron.
+            m.Fecha = m.Fecha.AddTicks(i * 10);
+            if (partes.Count > 1) m.Concepto = $"{m.Concepto} (parte {i + 1} de {partes.Count})";
+            return m;
+        }).ToList();
+    }
+
+    /// <summary>Guarda antes las cajas predeterminadas recién creadas que use alguna parte.</summary>
+    public static async Task GuardarCajasNuevas(AppDbContext db, IEnumerable<ParteResuelta> partes, CancellationToken ct)
+    {
+        if (partes.Any(p => db.Entry(p.Cuenta).State == Microsoft.EntityFrameworkCore.EntityState.Added)) await db.SaveChangesAsync(ct);
     }
 
     public static decimal Redondear(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);

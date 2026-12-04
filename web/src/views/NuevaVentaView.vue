@@ -24,6 +24,8 @@ import { isoDate } from '@/shared/dateFilters'
 import { entregaAutomatica, equivalenteArs, saldoVenta } from '@/ventaSaldo'
 import { controlaStock, depositoPorDefecto, etiquetaDeposito, productosParaDeposito, requiereCodigoImportacion } from '@/depositoStock'
 import { cajaPorDefecto, opcionesCaja, useCuentasCaja } from '@/cuentasCaja'
+import PagoPorCajas from '@/shared/components/PagoPorCajas.vue'
+import { filasIniciales, pagosPayload, requiereCotizacionPagos, resumenPago, type FilaPago } from '@/pagoPorCajas'
 
 const router = useRouter()
 const route = useRoute()
@@ -45,6 +47,8 @@ const currencyOptions = [{ label: 'Dólares', value: 'USD' }, { label: 'Pesos', 
 // Con varias cajas, la caja reemplaza a "Cobrado en" y define la moneda de la entrega.
 const { usaCuentasCaja, cuentas: cuentasCaja, cargar: cargarCuentas, buscar: buscarCaja } = useCuentasCaja()
 const opcionesCajaEntrega = computed(() => opcionesCaja(cuentasCaja.value))
+// Entrega repartida en cajas (una fila = una caja); la última fila es el resto.
+const filasEntrega = ref<FilaPago[]>([])
 
 const estados = ['Confirmada', 'Futura', 'Entregada', 'Cancelada']
 const formasPago = ['Contado', 'Transferencia', 'Cheque', 'Cuotas', 'Otros']
@@ -173,6 +177,7 @@ async function load() {
     form.value.cotizacionVenta = blueVenta.value
     form.value.cotizacionEntrega = blueVenta.value
     form.value.cuentaCajaEntregaId = usaCuentasCaja.value ? cajaPorDefecto(cuentasCaja.value) : null
+    filasEntrega.value = filasIniciales(form.value.montoEntrega, cuentasCaja.value)
     if (editingId.value) {
       const v = (await http.get(`/ventas/${editingId.value}`)).data
       // Una entrega ya guardada, incluso cero, siempre es una decisión manual:
@@ -193,6 +198,7 @@ async function load() {
         estado: v.estado, fechaEntregaEstimada: v.fechaEntregaEstimada, costoEnvio: v.costoEnvio,
         otrosCostos: v.otrosCostos, alicuotaIvaId: v.alicuotaIvaId, observaciones: v.observaciones ?? '',
       }
+      filasEntrega.value = filasIniciales(v.montoEntrega ?? 0, cuentasCaja.value, v.partesEntrega)
       originalSinCodigo.value = new Set(form.value.lineas.filter((row: any) => !row.importacionId)
         .map((row: any) => importKey(row).toLowerCase()))
       await Promise.all(form.value.lineas.filter(row => usaCodigo.value && product(row)?.esImportado)
@@ -209,8 +215,18 @@ async function save() {
   error.value = ''
   if (!form.value.depositoId) { error.value = 'Seleccioná el depósito que entrega el stock.'; return }
   if (!form.value.lineas.length) { error.value = 'Agregá al menos un producto a la venta.'; return }
-  const currencyError = validarCotizacion(form.value.monedaEntrega, form.value.cotizacionEntrega)
-  if (currencyError) { error.value = currencyError; return }
+  const dividida = usaCuentasCaja.value && form.value.montoEntrega > 0
+  if (dividida) {
+    const problema = resumenPago(filasEntrega.value, form.value.montoEntrega).error
+    if (problema) { error.value = problema; return }
+    if (requiereCotizacionPagos(filasEntrega.value, cuentasCaja.value) && !(form.value.cotizacionEntrega && form.value.cotizacionEntrega > 0)) {
+      error.value = 'Ingresá la cotización del dólar con la que se cobró en pesos.'; return
+    }
+  } else {
+    const currencyError = validarCotizacion(form.value.monedaEntrega, form.value.cotizacionEntrega)
+    if (currencyError) { error.value = currencyError; return }
+  }
+  if (saving.value) return
   saving.value = true
   try {
     const first = form.value.lineas[0]!
@@ -221,6 +237,11 @@ async function save() {
       precioUnitario: totalProductos.value / form.value.lineas.reduce((s, x) => s + Number(x.cantidadM2), 0),
       precioTotal: totalProductos.value,
       costoCompraUnitario: form.value.lineas.reduce((s, x) => s + Number(x.precioCompraM2) * Number(x.cantidadM2), 0) / form.value.lineas.reduce((s, x) => s + Number(x.cantidadM2), 0),
+      // Con varias cajas la entrega va por partes; la caja y la moneda las definen las partes.
+      ...(dividida ? {
+        pagosEntrega: pagosPayload(filasEntrega.value), cuentaCajaEntregaId: null, monedaEntrega: null,
+        cotizacionEntrega: requiereCotizacionPagos(filasEntrega.value, cuentasCaja.value) ? form.value.cotizacionEntrega : null,
+      } : {}),
     }
     editingId.value ? await http.put(`/ventas/${editingId.value}`, payload) : await http.post('/ventas', payload)
     await router.push('/ventas')
@@ -460,16 +481,15 @@ function markDeliveryEdited() { entregaModificada.value = true }
                 <InputNumber v-model="form.montoEntrega" :min="0" :max="totalProductos" :min-fraction-digits="2"
                   :max-fraction-digits="2" size="small" required @update:model-value="markDeliveryEdited" />
               </div>
-              <div v-if="usaCuentasCaja" class="field col-12 md:col-3">
-                <label for="cajaEntrega">Caja</label>
-                <Select input-id="cajaEntrega" v-model="form.cuentaCajaEntregaId" :options="opcionesCajaEntrega" option-label="etiqueta"
-                  option-value="id" size="small" />
+              <div v-if="usaCuentasCaja && form.montoEntrega > 0" class="field col-12 order-last">
+                <PagoPorCajas v-model:filas="filasEntrega" v-model:cotizacion="form.cotizacionEntrega" :total="form.montoEntrega"
+                  :cuentas="opcionesCajaEntrega" :cotizacion-sugerida="form.cotizacionVenta ?? blueVenta" id-prefix="entrega" />
               </div>
-              <div v-else class="field col-12 md:col-3">
+              <div v-else-if="!usaCuentasCaja" class="field col-12 md:col-3">
                 <label>Cobrado en</label>
                 <Select v-model="form.monedaEntrega" :options="currencyOptions" option-label="label" option-value="value" size="small" />
               </div>
-              <div v-if="form.monedaEntrega === 'ARS'" class="field col-12 md:col-3">
+              <div v-if="!usaCuentasCaja && form.monedaEntrega === 'ARS'" class="field col-12 md:col-3">
                 <label>Cotización (ARS por USD)</label>
                 <InputNumber v-model="form.cotizacionEntrega" :min="0.0001" :min-fraction-digits="2"
                   :max-fraction-digits="4" size="small" required />

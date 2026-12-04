@@ -22,6 +22,8 @@ import { isSearchFilterActive, searchQuery } from "@/shared/composables/useFilte
 import { TABLE_ROWS, TABLE_ROWS_OPTIONS } from "@/shared/tablePagination";
 import { importeEnPesos, validarCotizacion, type MonedaCaja } from "@/monedaCaja";
 import { cajaPorDefecto, medioPagoPorCaja, opcionesCaja, useCuentasCaja } from "@/cuentasCaja";
+import PagoPorCajas from "@/shared/components/PagoPorCajas.vue";
+import { filasIniciales, medioPagoSugerido, pagosPayload, requiereCotizacionPagos, resumenPago, type FilaPago } from "@/pagoPorCajas";
 
 // ── Tipos ───────────────────────────────────────────────────────────────────────
 interface ComprobanteEmpresa {
@@ -35,7 +37,8 @@ interface ComprobanteData {
   empresa: ComprobanteEmpresa;
   cliente: { nombreCompleto: string; domicilio: string; localidad: string; telefono: string; categoriaFiscal: string; cuit: string };
   cuota: { numero: number; totalCuotas: number | null; producto: string };
-  pago: { importe: number; medioPago: string; importeEnLetras: string; cotizacionDolarBlueVenta: number | null; monedaCobro: MonedaCaja; importeMonedaCobro: number; cotizacionAplicada: number | null; caja?: string | null };
+  pago: { importe: number; medioPago: string; importeEnLetras: string; cotizacionDolarBlueVenta: number | null; monedaCobro: MonedaCaja; importeMonedaCobro: number; cotizacionAplicada: number | null; caja?: string | null;
+    partes?: { caja: string; moneda: MonedaCaja; importeUsd: number; importeMoneda: number; cotizacion: number | null }[] | null };
 }
 
 const pendientes = ref<any[]>([]),
@@ -77,7 +80,7 @@ const blueVenta = ref<number | null>(null);
 const paymentSaving = ref(false);
 const currencyOptions = [{ label: "Dólares", value: "USD" }, { label: "Pesos", value: "ARS" }];
 const paymentArs = computed(() => importeEnPesos(payment.value.importe, payment.value.cotizacion));
-const medios = [
+const mediosBase = [
   "Efectivo",
   "Transferencia",
   "Tarjeta",
@@ -85,6 +88,10 @@ const medios = [
   "Mercado Pago",
   "Otro",
 ];
+// "Efectivo + Transferencia" se agrega cuando el pago se reparte en cajas de distinto tipo.
+const medios = computed(() => mediosBase.includes(payment.value.medioPago) || !payment.value.medioPago
+  ? mediosBase : [...mediosBase.slice(0, -1), payment.value.medioPago, "Otro"]);
+const filasPago = ref<FilaPago[]>([]);
 const tabOptions = computed(() => [
   { label: `Por pagar (${pendientes.value.length})`, value: "pendientes" as const },
   { label: `Abonadas (${abonadas.value.length})`, value: "abonadas" as const },
@@ -139,6 +146,8 @@ function openPayment(c: any) {
     cotizacion: null,
     cuentaCajaId: caja?.id ?? null,
   };
+  filasPago.value = filasIniciales(payment.value.importe, cuentasCaja.value);
+  if (caja) payment.value.medioPago = medioPagoSugerido(filasPago.value, cuentasCaja.value);
   paymentError.value = "";
 }
 
@@ -210,8 +219,16 @@ async function pay() {
     paymentError.value = "Indicá el medio de pago.";
     return;
   }
-  const currencyError = validarCotizacion(payment.value.monedaCobro, payment.value.cotizacion);
-  if (currencyError) { paymentError.value = currencyError; return; }
+  if (usaCuentasCaja.value) {
+    const problema = resumenPago(filasPago.value, payment.value.importe).error;
+    if (problema) { paymentError.value = problema; return; }
+    if (requiereCotizacionPagos(filasPago.value, cuentasCaja.value) && !(payment.value.cotizacion && payment.value.cotizacion > 0)) {
+      paymentError.value = "Ingresá la cotización del dólar con la que se cobró en pesos."; return;
+    }
+  } else {
+    const currencyError = validarCotizacion(payment.value.monedaCobro, payment.value.cotizacion);
+    if (currencyError) { paymentError.value = currencyError; return; }
+  }
   if (paymentSaving.value) return;
   paymentSaving.value = true;
   try {
@@ -219,9 +236,15 @@ async function pay() {
       importe: payment.value.importe,
       medioPago: medio,
       fechaPago: payment.value.fechaPago,
-      monedaCobro: payment.value.monedaCobro,
-      cotizacion: payment.value.monedaCobro === 'ARS' ? payment.value.cotizacion : null,
-      ...(usaCuentasCaja.value ? { cuentaCajaId: payment.value.cuentaCajaId } : {}),
+      ...(usaCuentasCaja.value
+        ? {
+          pagos: pagosPayload(filasPago.value),
+          cotizacion: requiereCotizacionPagos(filasPago.value, cuentasCaja.value) ? payment.value.cotizacion : null,
+        }
+        : {
+          monedaCobro: payment.value.monedaCobro,
+          cotizacion: payment.value.monedaCobro === 'ARS' ? payment.value.cotizacion : null,
+        }),
     });
     const cuotaId = selected.value.id;
     selected.value = null;
@@ -507,11 +530,17 @@ onBeforeUnmount(() => { if (resumenTimer) clearTimeout(resumenTimer); releaseCom
             <div class="rec-pay-sep"></div>
             <div class="rec-pay-amount">{{ usd(comprobante.pago.importe) }}</div>
           </div>
-          <div class="rec-exchange">
+          <template v-if="(comprobante.pago.partes?.length ?? 0) > 1">
+            <div class="rec-exchange"><b>FORMA DE COBRO</b></div>
+            <div v-for="(parte, i) in comprobante.pago.partes" :key="i" class="rec-exchange">
+              {{ parte.caja }} — {{ parte.moneda }} {{ (parte.moneda === 'ARS' ? parte.importeMoneda : parte.importeUsd).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}<template v-if="parte.moneda === 'ARS'"> (cotización {{ parte.cotizacion?.toLocaleString('es-AR', { minimumFractionDigits: 2 }) }})</template>
+            </div>
+          </template>
+          <div v-else class="rec-exchange">
             <template v-if="comprobante.pago.monedaCobro === 'ARS'">Cobrado en pesos: ARS {{ comprobante.pago.importeMonedaCobro.toLocaleString('es-AR', { minimumFractionDigits: 2 }) }} (cotización {{ comprobante.pago.cotizacionAplicada?.toLocaleString('es-AR') }})</template>
             <template v-else>{{ textoCotizacion(comprobante.pago.cotizacionDolarBlueVenta) }}</template>
           </div>
-          <div v-if="comprobante.pago.caja" class="rec-exchange">Caja: {{ comprobante.pago.caja }}</div>
+          <div v-if="comprobante.pago.caja && (comprobante.pago.partes?.length ?? 0) < 2" class="rec-exchange">Caja: {{ comprobante.pago.caja }}</div>
           <div v-for="n in 3" :key="n" class="rec-empty-row"></div>
           <div class="rec-total-row">
             <div class="rec-total-spacer"></div>
@@ -713,15 +742,15 @@ onBeforeUnmount(() => { if (resumenTimer) clearTimeout(resumenTimer); releaseCom
                 : `Las ${selected.cuotasRestantes} cuotas pendientes se recalculan a ${money(nuevoValorCuotas)} c/u.` }}
             </small>
           </div>
-          <div v-if="usaCuentasCaja" class="field col-12 md:col-6">
-            <label for="cajaPago">Caja</label>
-            <Select input-id="cajaPago" v-model="payment.cuentaCajaId" :options="opcionesCajaPago" option-label="etiqueta" option-value="id" />
+          <div v-if="usaCuentasCaja" class="field col-12">
+            <PagoPorCajas v-model:filas="filasPago" v-model:cotizacion="payment.cotizacion" :total="payment.importe"
+              :cuentas="opcionesCajaPago" :cotizacion-sugerida="blueVenta" id-prefix="cuota" @medio="(m: string) => payment.medioPago = m" />
           </div>
           <div v-else class="field col-12 md:col-6">
             <label>Cobrado en</label>
             <Select v-model="payment.monedaCobro" :options="currencyOptions" option-label="label" option-value="value" />
           </div>
-          <div v-if="payment.monedaCobro === 'ARS'" class="field col-12 md:col-6">
+          <div v-if="!usaCuentasCaja && payment.monedaCobro === 'ARS'" class="field col-12 md:col-6">
             <label>Cotización (ARS por USD)</label>
             <InputNumber v-model="payment.cotizacion" :min="0.0001" :min-fraction-digits="2" :max-fraction-digits="4" required />
             <small v-if="paymentArs !== null" class="text-color-secondary block">Se cobran ARS {{ paymentArs.toLocaleString('es-AR', { minimumFractionDigits: 2 }) }}</small>

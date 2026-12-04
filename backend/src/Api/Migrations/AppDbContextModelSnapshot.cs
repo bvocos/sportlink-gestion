@@ -547,6 +547,9 @@ namespace Api.Migrations
                     b.Property<DateTimeOffset>("Fecha")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("GrupoPagoId")
+                        .HasColumnType("uuid");
+
                     b.Property<decimal>("ImporteMonedaCobro")
                         .HasColumnType("decimal(18,2)");
 
@@ -587,6 +590,8 @@ namespace Api.Migrations
                     b.HasIndex("CuentaCajaId");
 
                     b.HasIndex("CuotaId");
+
+                    b.HasIndex("GrupoPagoId");
 
                     b.HasIndex("TransferenciaCajaId");
 
