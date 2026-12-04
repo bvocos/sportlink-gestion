@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cajaPorDefecto, calcularTransferencia, etiquetaCaja, medioPagoPorCaja, opcionesCaja, puedeMoverCaja, requiereCotizacion,
+  cajaPorDefecto, calcularTransferencia, etiquetaCaja, medioPagoPorCaja, opcionesCaja, opcionesMovimientoManual, opcionesTransferencia, puedeMoverCaja, requiereCotizacion,
   type CuentaCaja,
 } from './cuentasCaja'
 
@@ -40,6 +40,15 @@ describe('cajas por cuenta', () => {
     expect(puedeMoverCaja(bancoArs, true)).toBe(true)
     expect(puedeMoverCaja(efectivoUsd, false)).toBe(true)
     expect(puedeMoverCaja(null, true)).toBe(false)
+  })
+
+  it('la transferencia ofrece las cajas de banco a cualquiera; ingresar/retirar las bloquea a no administradores', () => {
+    const cuentas = [efectivoUsd, bancoArs, inactiva]
+    const transferencia = opcionesTransferencia(cuentas)
+    expect(transferencia.map(x => x.id)).toEqual(['eu', 'ba'])
+    expect(transferencia.every(x => !('bloqueada' in x))).toBe(true)
+    expect(opcionesMovimientoManual(cuentas, false).map(x => [x.id, x.bloqueada])).toEqual([['eu', false], ['ba', true]])
+    expect(opcionesMovimientoManual(cuentas, true).every(x => !x.bloqueada)).toBe(true)
   })
 
   it('calcula lo que se acredita en una transferencia', () => {

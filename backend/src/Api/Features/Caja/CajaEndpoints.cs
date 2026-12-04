@@ -180,8 +180,7 @@ public static class CajaEndpoints
         if (destinoResuelto.Error is not null)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["destinoId"] = [destinoResuelto.Error] });
         var origen = origenResuelto.Cuenta!; var destino = destinoResuelto.Cuenta!;
-        if (!CuentasCajaService.PuedeMoverManualmente(user, origen) || !CuentasCajaService.PuedeMoverManualmente(user, destino))
-            return Results.Json(new { message = CuentasCajaService.SoloAdministradorBanco }, statusCode: StatusCodes.Status403Forbidden);
+        // Las transferencias (también desde o hacia Banco) las hace cualquiera con caja/crear: no cambian el saldo total.
         // El equivalente USD es obligatorio y debe coincidir en las dos patas: con pesos de por medio hace falta cotización.
         var usaPesos = origen.Moneda == MonedaCaja.ARS || destino.Moneda == MonedaCaja.ARS;
         var currencyError = usaPesos ? MonedaCajaService.Validate(MonedaCaja.ARS, request.Cotizacion) : null;

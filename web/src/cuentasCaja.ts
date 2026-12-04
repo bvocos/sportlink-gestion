@@ -51,9 +51,19 @@ export function medioPagoPorCaja(cuenta?: Pick<CuentaCaja, 'tipo'> | null) {
   return cuenta?.tipo === 'Banco' ? 'Transferencia' : 'Efectivo'
 }
 
-/** Ingresar, retirar o transferir a mano una caja de banco es solo para administradores. */
+/** Ingresar o retirar dinero a mano en una caja de banco es solo para administradores (las transferencias no). */
 export function puedeMoverCaja(cuenta: Pick<CuentaCaja, 'tipo'> | null | undefined, esAdministrador: boolean) {
   return !!cuenta && (cuenta.tipo !== 'Banco' || esAdministrador)
+}
+
+/** Ingresar / Retirar dinero: las cajas de banco quedan bloqueadas para quien no es administrador. */
+export function opcionesMovimientoManual(cuentas: CuentaCaja[], esAdministrador: boolean) {
+  return opcionesCaja(cuentas).map(x => ({ ...x, bloqueada: !puedeMoverCaja(x, esAdministrador) }))
+}
+
+/** Transferir entre cajas: todas las cajas activas, también las de banco, para cualquiera con permiso de caja. */
+export function opcionesTransferencia(cuentas: CuentaCaja[]) {
+  return opcionesCaja(cuentas)
 }
 
 // Dos decimales con el punto medio hacia arriba (como el servidor), sin el error de coma flotante de valor * 100.

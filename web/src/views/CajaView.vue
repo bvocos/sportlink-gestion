@@ -17,7 +17,7 @@ import { branchContext } from "@/branchContext";
 import { TABLE_ROWS, TABLE_ROWS_OPTIONS } from "@/shared/tablePagination";
 import { montoEnUsd, validarCotizacion, type MonedaCaja } from "@/monedaCaja";
 import {
-  SOLO_ADMIN_BANCO, cajaPorDefecto, calcularTransferencia, etiquetaCaja, puedeMoverCaja, requiereCotizacion,
+  SOLO_ADMIN_BANCO, cajaPorDefecto, calcularTransferencia, etiquetaCaja, opcionesMovimientoManual, opcionesTransferencia, puedeMoverCaja, requiereCotizacion,
   useCuentasCaja, type CuentaCaja,
 } from "@/cuentasCaja";
 
@@ -47,9 +47,8 @@ const currencyOptions = [{ label: "Dólares", value: "USD" }, { label: "Pesos", 
 // Con varias cajas: la caja elegida define la moneda; sin ellas, sigue el selector de moneda de siempre.
 const cuentas = computed<CuentaCaja[]>(() => data.value.cuentas ?? []);
 const cuentasActivas = computed(() => cuentas.value.filter(x => x.activa !== false));
-const opcionesMovimiento = computed(() => cuentasActivas.value.map(x => ({
-  ...x, etiqueta: etiquetaCaja(x), bloqueada: !puedeMoverCaja(x, esAdmin.value),
-})));
+const opcionesMovimiento = computed(() => opcionesMovimientoManual(cuentas.value, esAdmin.value));
+const opcionesOrigen = computed(() => opcionesTransferencia(cuentas.value));
 const opcionesFiltro = computed(() => [{ id: TODAS, etiqueta: "Todas las cajas" },
   ...cuentas.value.map(x => ({ id: x.id, etiqueta: etiquetaCaja(x) }))]);
 const cuentaForm = computed(() => cuentas.value.find(x => x.id === form.value.cuentaCajaId) ?? null);
@@ -118,11 +117,10 @@ const transferUsaPesos = computed(() => origen.value?.moneda === "ARS" || destin
 const transferCalculo = computed(() => origen.value && destino.value
   ? calcularTransferencia(origen.value.moneda, destino.value.moneda, transfer.value.importe, transfer.value.cotizacion)
   : null);
-const opcionesDestino = computed(() => opcionesMovimiento.value.filter(x => x.id !== transfer.value.origenId));
+const opcionesDestino = computed(() => opcionesOrigen.value.filter(x => x.id !== transfer.value.origenId));
 
 function openTransfer() {
-  const disponibles = cuentasActivas.value.filter(x => puedeMoverCaja(x, esAdmin.value));
-  transfer.value = { origenId: cajaPorDefecto(disponibles), destinoId: null, importe: 0, cotizacion: null, observacion: "" };
+  transfer.value = { origenId: cajaPorDefecto(cuentasActivas.value), destinoId: null, importe: 0, cotizacion: null, observacion: "" };
   transferError.value = "";
   showTransfer.value = true;
 }
@@ -137,7 +135,6 @@ async function saveTransfer() {
   transferError.value = "";
   if (!origen.value || !destino.value) { transferError.value = "Elegí la caja de origen y la de destino."; return; }
   if (origen.value.id === destino.value.id) { transferError.value = "Elegí cajas de origen y destino distintas."; return; }
-  if (!puedeMoverCaja(origen.value, esAdmin.value) || !puedeMoverCaja(destino.value, esAdmin.value)) { transferError.value = SOLO_ADMIN_BANCO; return; }
   if (!(transfer.value.importe > 0)) { transferError.value = "El importe debe ser mayor que cero."; return; }
   if (transferUsaPesos.value && !(transfer.value.cotizacion && transfer.value.cotizacion > 0)) {
     transferError.value = "Ingresá la cotización del dólar para transferir con pesos."; return;
@@ -267,7 +264,7 @@ onMounted(async () => {
       </div>
 
       <Message v-if="usaCuentasCaja && hayBancoBloqueado" severity="info" class="mb-2" :closable="false">
-        Las cajas de banco solo las mueve a mano un administrador. Los cobros de ventas y cuotas sí pueden ir al banco.
+        Las cajas de banco solo las mueve a mano (ingresos y retiros) un administrador. Cualquier usuario puede transferir entre cajas y los cobros de ventas y cuotas pueden ir al banco.
       </Message>
 
       <div v-if="usaCuentasCaja" class="caja-filtro flex align-items-center gap-2 mb-2">
@@ -403,14 +400,14 @@ onMounted(async () => {
         <div class="grid formgrid p-fluid">
           <div class="field col-12 md:col-6">
             <label for="transferOrigen">Desde</label>
-            <Select input-id="transferOrigen" v-model="transfer.origenId" :options="opcionesMovimiento" option-label="etiqueta"
-              option-value="id" option-disabled="bloqueada" @change="onTransferCajaChange" />
+            <Select input-id="transferOrigen" v-model="transfer.origenId" :options="opcionesOrigen" option-label="etiqueta"
+              option-value="id" @change="onTransferCajaChange" />
             <small v-if="origen" class="text-color-secondary">Saldo: {{ formatSaldo(origen.saldo ?? 0, origen.moneda) }}</small>
           </div>
           <div class="field col-12 md:col-6">
             <label for="transferDestino">Hacia</label>
             <Select input-id="transferDestino" v-model="transfer.destinoId" :options="opcionesDestino" option-label="etiqueta"
-              option-value="id" option-disabled="bloqueada" placeholder="Elegí la caja" @change="onTransferCajaChange" />
+              option-value="id" placeholder="Elegí la caja" @change="onTransferCajaChange" />
           </div>
           <div class="field col-12" :class="{ 'md:col-6': transferUsaPesos }">
             <label for="transferImporte">Importe ({{ origen?.moneda ?? 'USD' }})</label>

@@ -105,7 +105,10 @@ public static class CuentasCajaService
             }).ToListAsync(ct))
         .ToDictionary(x => x.Key, x => (x.Saldo, x.SaldoUsd));
 
-    /// <summary>Mover a mano (ingreso, retiro, transferencia) una caja de banco es exclusivo del administrador.</summary>
+    /// <summary>
+    /// Ingresar o retirar dinero a mano en una caja de banco es exclusivo del administrador (saldos iniciales y ajustes).
+    /// No aplica a transferencias entre cajas ni a cobros de ventas y cuotas.
+    /// </summary>
     public static bool PuedeMoverManualmente(ClaimsPrincipal user, CuentaCaja cuenta) =>
         cuenta.Tipo != TipoCuentaCaja.Banco || user.IsInRole("Administrador");
 

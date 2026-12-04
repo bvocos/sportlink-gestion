@@ -181,12 +181,11 @@ public sealed class CuentasCajaIntegrationTests
             Assert.Equal(2, soloChica.GetProperty("movimientos").GetArrayLength());
             Assert.All(soloChica.GetProperty("movimientos").EnumerateArray(), x => Assert.Equal(c.CajaChica, x.GetProperty("cuentaCajaId").GetGuid()));
 
-            // Errores: sin saldo, sin cotización, misma caja, banco sin ser administrador, sin observación.
+            // Errores: sin saldo, sin cotización, misma caja, sin observación.
             Assert.Equal(HttpStatusCode.Conflict, (await TransferirRaw(admin, c.BancoUsd, c.EfectivoUsd, 500m, null)).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await TransferirRaw(admin, c.EfectivoUsd, c.EfectivoArs, 1m, null)).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await TransferirRaw(admin, c.BancoArs, c.EfectivoArs, 1m, null)).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await TransferirRaw(admin, c.CajaChica, c.CajaChica, 1m, null)).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await TransferirRaw(usuario, c.CajaChica, c.BancoUsd, 1m, null)).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/caja/transferencias", new { origenId = c.CajaChica, destinoId = c.EfectivoUsd, importe = 1m, observacion = " " })).StatusCode);
             Assert.Equal(HttpStatusCode.Created, (await TransferirRaw(usuario, c.CajaChica, c.EfectivoUsd, 1m, null)).StatusCode);
 
@@ -329,6 +328,68 @@ public sealed class CuentasCajaIntegrationTests
         });
     }
 
+    [Fact]
+    public async Task Transferencias_ConBanco_LasHaceCualquieraConPermisoDeCaja()
+    {
+        await WithDatabase("SportlinkCajasTransferBanco", async factory =>
+        {
+            await SeedUser(factory);
+            await SeedUser(factory, "consulta", cajaCrear: false);
+            using var admin = await LoginAdmin(factory, Sf);
+            var c = await SetupCajas(admin);
+            await Ingreso(admin, c.EfectivoUsd, 1000m);
+            await Ingreso(admin, c.EfectivoArs, 1_000_000m, 1000m);
+            var total = (await Get(admin)).GetProperty("saldo").GetDecimal();
+
+            // Usuario no administrador con caja/crear: Efectivo → Banco (USD y ARS), Banco → Efectivo y Banco → Banco.
+            using var cajero = await LoginUser(factory, "cajero", "Test123!");
+            Assert.Equal((300m, 300m, 300m), Importes(await Transferir(cajero, c.EfectivoUsd, c.BancoUsd, 300m, null)));
+            Assert.Equal((500m, 500_000m, 500_000m), Importes(await Transferir(cajero, c.EfectivoArs, c.BancoArs, 500_000m, 1000m)));
+            Assert.Equal((100m, 100m, 100_000m), Importes(await Transferir(cajero, c.EfectivoUsd, c.BancoArs, 100m, 1000m)));
+            Assert.Equal((200m, 200_000m, 200_000m), Importes(await Transferir(cajero, c.BancoArs, c.EfectivoArs, 200_000m, 1000m)));
+            Assert.Equal((50m, 50m, 50_000m), Importes(await Transferir(cajero, c.BancoUsd, c.BancoArs, 50m, 1000m)));
+            var despues = await Get(admin);
+            Assert.Equal(total, despues.GetProperty("saldo").GetDecimal());
+            var saldos = Saldos(despues);
+            Assert.Equal(600m, saldos["Efectivo dólares"]);
+            Assert.Equal(250m, saldos["Banco dólares"]);
+            Assert.Equal(700_000m, saldos["Efectivo pesos"]);
+            Assert.Equal(450_000m, saldos["Banco pesos"]);
+            // Trazables: dos patas por transferencia, mismo grupo y mismo equivalente USD.
+            var patas = despues.GetProperty("movimientos").EnumerateArray().Where(x => x.GetProperty("esTransferencia").GetBoolean()).ToList();
+            Assert.Equal(10, patas.Count);
+            Assert.All(patas.GroupBy(x => x.GetProperty("transferenciaCajaId").GetGuid()), g =>
+            {
+                Assert.Equal(2, g.Count());
+                Assert.Single(g.Select(x => x.GetProperty("monto").GetDecimal()).Distinct());
+            });
+
+            // Saldo insuficiente en el origen → 409; caja de otra sucursal → rechazada.
+            Assert.Equal(HttpStatusCode.Conflict, (await TransferirRaw(cajero, c.BancoUsd, c.EfectivoUsd, 10_000m, null)).StatusCode);
+            Guid cajaBa;
+            await using (var scope = factory.Services.CreateAsyncScope())
+                cajaBa = await scope.ServiceProvider.GetRequiredService<AppDbContext>().CuentasCaja.IgnoreQueryFilters()
+                    .Where(x => x.SucursalId == Ba && x.Moneda == MonedaCaja.USD).Select(x => x.Id).SingleAsync();
+            Assert.Equal(HttpStatusCode.BadRequest, (await TransferirRaw(cajero, cajaBa, c.BancoUsd, 1m, null)).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await TransferirRaw(cajero, c.BancoUsd, cajaBa, 1m, null)).StatusCode);
+
+            // Sin caja/crear: 403 como siempre.
+            using var consulta = await LoginUser(factory, "consulta", "Test123!");
+            Assert.Equal(HttpStatusCode.Forbidden, (await TransferirRaw(consulta, c.EfectivoUsd, c.BancoUsd, 1m, null)).StatusCode);
+
+            // Ingresar o retirar a mano en Banco sigue siendo solo del administrador; en efectivo, cualquiera con caja/crear.
+            foreach (var tipo in new[] { "Ingreso", "Retiro" })
+            {
+                var banco = await cajero.PostAsJsonAsync("/api/caja/movimientos", new { tipo, monto = 1m, concepto = "Ajuste", cuentaCajaId = c.BancoUsd });
+                Assert.Equal(HttpStatusCode.Forbidden, banco.StatusCode);
+                Assert.Contains(CuentasCajaService.SoloAdministradorBanco, await banco.Content.ReadAsStringAsync());
+                Assert.Equal(HttpStatusCode.Created, (await cajero.PostAsJsonAsync("/api/caja/movimientos",
+                    new { tipo, monto = 1m, concepto = "Ajuste", cuentaCajaId = c.EfectivoUsd })).StatusCode);
+            }
+            Assert.Equal(250m, Saldos(await Get(admin))["Banco dólares"]);
+        });
+    }
+
     private static async Task AssertCajasEnCero(BranchApiFactory factory, Guid venta)
     {
         await using var scope = factory.Services.CreateAsyncScope();
@@ -358,16 +419,18 @@ public sealed class CuentasCajaIntegrationTests
         finally { NpgsqlConnection.ClearAllPools(); await DropDatabase(master, name); }
     }
 
-    private static async Task SeedUser(BranchApiFactory factory)
+    private static async Task SeedUser(BranchApiFactory factory, string nombreUsuario = "cajero", bool cajaCrear = true)
     {
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<Usuario>>();
         (await db.Usuarios.SingleAsync(x => x.NombreUsuario == "admin")).DebeCambiarPassword = false;
+        var permisos = PermisosMatriz.Todos();
+        permisos.Modulos["caja"]["crear"] = cajaCrear;
         var usuario = new Usuario
         {
-            Nombre = "Cajero", NombreUsuario = "cajero", Rol = "Usuario", Activo = true, DebeCambiarPassword = false,
-            SucursalId = Sf, PermisosJson = JsonSerializer.Serialize(PermisosMatriz.Todos())
+            Nombre = nombreUsuario, NombreUsuario = nombreUsuario, Rol = "Usuario", Activo = true, DebeCambiarPassword = false,
+            SucursalId = Sf, PermisosJson = JsonSerializer.Serialize(permisos)
         };
         usuario.PasswordHash = hasher.HashPassword(usuario, "Test123!");
         db.Usuarios.Add(usuario);
