@@ -29,6 +29,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<Remito> Remitos => Set<Remito>();
     public DbSet<Importacion> Importaciones => Set<Importacion>();
     public DbSet<CobroVenta> CobrosVenta => Set<CobroVenta>();
+    public DbSet<CuentaCaja> CuentasCaja => Set<CuentaCaja>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -42,6 +43,18 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<Presupuesto>().HasQueryFilter(x => CurrentSucursalId != null && x.SucursalId == CurrentSucursalId);
         b.Entity<PresupuestoLinea>().HasQueryFilter(x => CurrentSucursalId != null && x.Presupuesto.SucursalId == CurrentSucursalId);
         b.Entity<Gasto>().HasQueryFilter(x => CurrentSucursalId != null && x.SucursalId == CurrentSucursalId);
+        b.Entity<CuentaCaja>().HasQueryFilter(x => CurrentSucursalId != null && x.SucursalId == CurrentSucursalId);
+        b.Entity<CuentaCaja>().Property(x => x.Nombre).HasMaxLength(80);
+        b.Entity<CuentaCaja>().Property(x => x.Moneda).HasConversion<string>();
+        b.Entity<CuentaCaja>().Property(x => x.Tipo).HasConversion<string>();
+        b.Entity<CuentaCaja>().HasIndex(x => new { x.SucursalId, x.Nombre }).IsUnique();
+        b.Entity<CuentaCaja>().HasIndex(x => new { x.SucursalId, x.Moneda }).IsUnique()
+            .HasFilter("\"EsPredeterminada\"").HasDatabaseName("IX_CuentasCaja_Predeterminada");
+        b.Entity<CuentaCaja>().HasOne(x => x.Sucursal).WithMany().HasForeignKey(x => x.SucursalId).OnDelete(DeleteBehavior.Cascade);
+        b.Entity<MovimientoCaja>().HasOne(x => x.CuentaCaja).WithMany().HasForeignKey(x => x.CuentaCajaId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<MovimientoCaja>().HasIndex(x => x.TransferenciaCajaId);
+        b.Entity<Venta>().HasOne<CuentaCaja>().WithMany().HasForeignKey(x => x.CuentaCajaEntregaId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<CobroVenta>().HasOne<CuentaCaja>().WithMany().HasForeignKey(x => x.CuentaCajaId).OnDelete(DeleteBehavior.Restrict);
         foreach (var t in new[] { typeof(Venta), typeof(CobroVenta), typeof(Cuota), typeof(MovimientoCaja), typeof(MovimientoStock), typeof(LoteStock), typeof(Rollo), typeof(Gasto), typeof(TipoCesped), typeof(AlicuotaIva), typeof(Configuracion), typeof(Presupuesto), typeof(PresupuestoLinea) })
             foreach (var p in b.Entity(t).Metadata.GetProperties().Where(p => p.ClrType == typeof(decimal))) p.SetColumnType("decimal(18,2)");
         b.Entity<Cliente>().Property(x => x.Tipo).HasConversion<string>();
@@ -215,9 +228,22 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
                     movement.Entity.ImporteMonedaCobro = movement.Entity.Monto;
             }
         }
+        await AssignDefaultCashAccounts(ct);
         foreach (var e in ChangeTracker.Entries<IAuditableEntity>()) { if (e.State == EntityState.Added) e.Entity.CreatedAt = DateTimeOffset.UtcNow; if (e.State is EntityState.Added or EntityState.Modified) e.Entity.UpdatedAt = DateTimeOffset.UtcNow; }
         AddAuditEntries();
         return await base.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// Red de seguridad: un movimiento sin caja (código o clientes anteriores a las cajas) va a la caja
+    /// predeterminada de su sucursal y moneda. Las predeterminadas se crean si faltan.
+    /// </summary>
+    private async Task AssignDefaultCashAccounts(CancellationToken ct)
+    {
+        var pending = ChangeTracker.Entries<MovimientoCaja>()
+            .Where(x => x.State == EntityState.Added && x.Entity.CuentaCajaId == Guid.Empty).Select(x => x.Entity).ToList();
+        foreach (var movement in pending)
+            movement.CuentaCajaId = (await CuentasCajaService.Predeterminada(this, movement.SucursalId, movement.MonedaCobro, ct)).Id;
     }
 
     private void AddAuditEntries()
@@ -255,7 +281,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     private static bool IsSensitive(string name) => name.Contains("Password", StringComparison.OrdinalIgnoreCase) || name.Contains("Hash", StringComparison.OrdinalIgnoreCase);
 
     private static object? Printable(object? value) => value is DateOnly date ? date.ToString("yyyy-MM-dd") : value;
-    private static string ModuleFor(string entity) => entity switch { "Venta" or "Remito" or "CobroVenta" => "Ventas", "Cuota" => "Cuotas", "MovimientoCaja" => "Caja", "MovimientoStock" or "LoteStock" or "Rollo" or "Importacion" => "Stock", "Gasto" => "Gastos", "Presupuesto" or "PresupuestoLinea" => "Presupuestos", "Cliente" => "Clientes", "Usuario" => "Usuarios", "Deposito" or "Sucursal" or "SucursalLogo" or "TipoCesped" or "AlicuotaIva" or "Configuracion" => "Administración", _ => entity };
+    private static string ModuleFor(string entity) => entity switch { "Venta" or "Remito" or "CobroVenta" => "Ventas", "Cuota" => "Cuotas", "MovimientoCaja" => "Caja", "MovimientoStock" or "LoteStock" or "Rollo" or "Importacion" => "Stock", "Gasto" => "Gastos", "Presupuesto" or "PresupuestoLinea" => "Presupuestos", "Cliente" => "Clientes", "Usuario" => "Usuarios", "CuentaCaja" => "Caja", "Deposito" or "Sucursal" or "SucursalLogo" or "TipoCesped" or "AlicuotaIva" or "Configuracion" => "Administración", _ => entity };
 }
 
 public static class SeedData
@@ -270,6 +296,9 @@ public static class SeedData
         await EnsureBranch(db, SanFranciscoSucursalId, SanFranciscoDepositoId, "San Francisco", activo: true);
         await EnsureBranch(db, BuenosAiresSucursalId, BuenosAiresDepositoId, "Buenos Aires", activo: true);
         await EnsureBranch(db, SinAsignarSucursalId, SinAsignarDepositoId, "Sin asignar (datos históricos)", activo: false);
+        // Toda sucursal tiene sus dos cajas predeterminadas (efectivo dólares / pesos).
+        foreach (var sucursalId in await db.Sucursales.Select(x => x.Id).ToListAsync())
+            await CuentasCajaService.EnsureDefaults(db, sucursalId);
         if (!await db.TiposCesped.IgnoreQueryFilters().AnyAsync(x => x.Id == SinAsignarTipoCespedId))
         {
             db.TiposCesped.Add(new TipoCesped

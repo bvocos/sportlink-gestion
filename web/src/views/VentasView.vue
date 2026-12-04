@@ -26,6 +26,7 @@ import { auth } from "@/auth";
 import { condicionIvaLabels } from "@/shared/fiscal";
 import { importeEnPesos, validarCotizacion, type MonedaCaja } from "@/monedaCaja";
 import { equivalenteArs, saldoVenta } from '@/ventaSaldo';
+import { cajaPorDefecto, medioPagoPorCaja, opcionesCaja, requiereCotizacion, useCuentasCaja } from '@/cuentasCaja';
 
 const items = ref<any[]>([]),
   clientes = ref<any[]>([]),
@@ -51,6 +52,9 @@ const items = ref<any[]>([]),
 const canCreateRemito = computed(() => auth.can("ventas", "crear"));
 const condicionIvaOptions = condicionIvaLabels;
 const currencyOptions = [{ label: "Dólares", value: "USD" }, { label: "Pesos", value: "ARS" }];
+// Con varias cajas, la caja reemplaza a "Cobrado en" y define la moneda (entrega y cobros de saldo).
+const { usaCuentasCaja, cuentas: cuentasCaja, cargar: cargarCuentas, buscar: buscarCaja } = useCuentasCaja();
+const opcionesCajaCobro = computed(() => opcionesCaja(cuentasCaja.value));
 const blueVenta = ref<number | null>(null);
 const route = useRoute();
 const cobrosVisible = ref(false);
@@ -59,7 +63,8 @@ const cobrosSaving = ref(false);
 const cobrosError = ref('');
 const cobrosData = ref<any | null>(null);
 const cobroSale = ref<any | null>(null);
-const cobroForm = ref({ importeUsd: 0, fechaCobro: isoDate(), monedaCobro: 'USD' as MonedaCaja, cotizacion: null as number | null, medioPago: 'Efectivo', observaciones: '' });
+const cobroForm = ref({ importeUsd: 0, fechaCobro: isoDate(), monedaCobro: 'USD' as MonedaCaja, cotizacion: null as number | null, medioPago: 'Efectivo', observaciones: '', cuentaCajaId: null as string | null });
+const cajaCobro = computed(() => buscarCaja(cobroForm.value.cuentaCajaId));
 const anularId = ref<string | null>(null);
 const motivoAnulacion = ref('');
 const medioPagoOptions = ['Efectivo', 'Transferencia', 'Cheque', 'Tarjeta', 'Otros'];
@@ -98,6 +103,7 @@ const blank = () => ({
   montoEntrega: 0,
   monedaEntrega: "USD" as MonedaCaja,
   cotizacionEntrega: null as number | null,
+  cuentaCajaEntregaId: null as string | null,
   cotizacionVenta: null as number | null,
   formaPago: "Contado",
   cantidadCuotas: null as number | null,
@@ -204,7 +210,7 @@ async function load() {
   loading.value = true;
   loadError.value = "";
   try {
-    const [filterData, masterData] = await Promise.all([http.get("/ventas/filtros"), http.get("/maestros")]);
+    const [filterData, masterData] = await Promise.all([http.get("/ventas/filtros"), http.get("/maestros"), cargarCuentas()]);
     clientes.value = filterData.data.clientes;
     depositosVenta.value = Object.fromEntries((filterData.data.depositos ?? []).map((x: any) => [x.id, x.nombre]));
     maestros.value = { ...masterData.data, tiposCespedFiltro: filterData.data.tiposCesped };
@@ -222,7 +228,7 @@ watch(() => form.value.tipoCespedId, (id) => { const t = maestros.value.tiposCes
 function openNew() {
   editingId.value = null;
   editingOriginal.value = null;
-  form.value = blank();
+  form.value = { ...blank(), cuentaCajaEntregaId: usaCuentasCaja.value ? cajaPorDefecto(cuentasCaja.value) : null };
   totalEdited.value = false;
   error.value = "";
   show.value = true;
@@ -242,6 +248,7 @@ function edit(v: any) {
     montoEntrega: v.montoEntrega ?? 0,
     monedaEntrega: v.monedaEntrega ?? "USD",
     cotizacionEntrega: v.cotizacionEntrega ?? null,
+    cuentaCajaEntregaId: usaCuentasCaja.value ? v.cuentaCajaEntregaId ?? cajaPorDefecto(cuentasCaja.value, v.monedaEntrega ?? "USD") : null,
     cotizacionVenta: v.cotizacionVenta ?? null,
     formaPago: v.formaPago,
     cantidadCuotas: v.cantidadCuotas,
@@ -279,6 +286,17 @@ async function save() {
     await loadSales();
   } catch (e) { error.value = apiErrorMessage(e, "Revisá los datos ingresados."); }
 }
+watch(() => form.value.cuentaCajaEntregaId, id => {
+  const caja = buscarCaja(id);
+  if (caja) form.value.monedaEntrega = caja.moneda;
+});
+watch(() => cobroForm.value.cuentaCajaId, (id, previous) => {
+  const caja = buscarCaja(id);
+  if (!caja) return;
+  cobroForm.value.monedaCobro = caja.moneda;
+  // Precarga editable: Efectivo / Transferencia según la caja (solo al cambiar de caja).
+  if (previous !== undefined) cobroForm.value.medioPago = medioPagoPorCaja(caja);
+});
 watch(() => form.value.monedaEntrega, moneda => {
   if (!form.value.cotizacionEntrega) form.value.cotizacionEntrega = form.value.cotizacionVenta ?? blueVenta.value;
 });
@@ -314,7 +332,8 @@ async function loadCobros() {
 async function openCobros(v: any) {
   cobroSale.value = v; cobrosVisible.value = true; anularId.value = null;
   await loadCobros();
-  cobroForm.value = { importeUsd: cobrosData.value?.saldoUsd ?? 0, fechaCobro: isoDate(), monedaCobro: 'USD', cotizacion: cobrosData.value?.cotizacionReferencia ?? blueVenta.value, medioPago: 'Efectivo', observaciones: '' };
+  const caja = usaCuentasCaja.value ? buscarCaja(cajaPorDefecto(cuentasCaja.value)) : null;
+  cobroForm.value = { importeUsd: cobrosData.value?.saldoUsd ?? 0, fechaCobro: isoDate(), monedaCobro: caja?.moneda ?? 'USD', cotizacion: cobrosData.value?.cotizacionReferencia ?? blueVenta.value, medioPago: caja ? medioPagoPorCaja(caja) : 'Efectivo', observaciones: '', cuentaCajaId: caja?.id ?? null };
 }
 async function registrarCobro() {
   if (!cobroSale.value || cobrosSaving.value) return;
@@ -323,7 +342,10 @@ async function registrarCobro() {
   }
   cobrosSaving.value = true; cobrosError.value = '';
   try {
-    const created = (await http.post(`/ventas/${cobroSale.value.id}/cobros`, cobroForm.value)).data;
+    const { cuentaCajaId, ...cobro } = cobroForm.value;
+    const created = (await http.post(`/ventas/${cobroSale.value.id}/cobros`, usaCuentasCaja.value
+      ? { ...cobro, cuentaCajaId, cotizacion: requiereCotizacion(cajaCobro.value) ? cobro.cotizacion : null }
+      : cobro)).data;
     await Promise.all([loadCobros(), loadSales()]);
     cobroForm.value = { ...cobroForm.value, importeUsd: cobrosData.value?.saldoUsd ?? 0, fechaCobro: isoDate(), observaciones: '' };
     notify(`Cobro registrado. Recibo N° ${String(created.numeroRecibo).padStart(8, '0')}.`, 'success');
@@ -684,7 +706,11 @@ onMounted(load);
             />
             <small class="text-color-secondary">Se registra automáticamente como ingreso en Caja.</small>
           </div>
-          <div class="field col-12 md:col-6">
+          <div v-if="usaCuentasCaja" class="field col-12 md:col-6">
+            <label for="cajaEntregaEdicion">Caja</label>
+            <Select input-id="cajaEntregaEdicion" v-model="form.cuentaCajaEntregaId" :options="opcionesCajaCobro" option-label="etiqueta" option-value="id" />
+          </div>
+          <div v-else class="field col-12 md:col-6">
             <label>Cobrado en</label>
             <Select v-model="form.monedaEntrega" :options="currencyOptions" option-label="label" option-value="value" />
           </div>
@@ -845,8 +871,9 @@ onMounted(load);
         <div class="surface-200 border-round overflow-hidden" style="height:.65rem"><div class="bg-green-500 h-full" :style="{ width: `${Math.min(100, cobrosData.precioTotalUsd ? cobrosData.cobradoUsd / cobrosData.precioTotalUsd * 100 : 0)}%` }" /></div>
         <Message v-if="!cobrosData.seguimientoSaldo" severity="warn" :closable="false">Esta venta no tiene seguimiento de saldo.<AppButton v-if="auth.can('ventas', 'editar')" label="Controlar saldo de esta venta" size="small" class="ml-2" @click="activarSeguimiento" /></Message>
         <div class="table-panel">
-          <DataTable :value="[...(cobrosData.entrega.montoUsd > 0 ? [{ id:'entrega', fechaCobro:cobrosData.entrega.fecha, importeUsd:cobrosData.entrega.montoUsd, importeMonedaCobro:cobrosData.entrega.importeMoneda, monedaCobro:cobrosData.entrega.moneda, cotizacion:cobrosData.entrega.cotizacion, medioPago:'Entrega inicial', inicial:true }] : []), ...cobrosData.cobros]" striped-rows>
+          <DataTable :value="[...(cobrosData.entrega.montoUsd > 0 ? [{ id:'entrega', fechaCobro:cobrosData.entrega.fecha, importeUsd:cobrosData.entrega.montoUsd, importeMonedaCobro:cobrosData.entrega.importeMoneda, monedaCobro:cobrosData.entrega.moneda, cotizacion:cobrosData.entrega.cotizacion, cuentaNombre:cobrosData.entrega.cuentaNombre, medioPago:'Entrega inicial', inicial:true }] : []), ...cobrosData.cobros]" striped-rows>
             <Column field="fechaCobro" header="Fecha" /><Column field="medioPago" header="Concepto / medio" />
+            <Column v-if="usaCuentasCaja" field="cuentaNombre" header="Caja" />
             <Column header="Recibido"><template #body="{ data:c }">{{ c.monedaCobro }} {{ Number(c.importeMonedaCobro).toLocaleString('es-AR', { minimumFractionDigits:2, maximumFractionDigits:2 }) }}</template></Column>
             <Column header="USD aplicado"><template #body="{ data:c }"><span :class="{ 'line-through text-color-secondary':c.anulado }">{{ money(c.importeUsd) }}</span></template></Column>
             <Column header="Cotización"><template #body="{ data:c }">{{ c.cotizacion ? Number(c.cotizacion).toLocaleString('es-AR') : '—' }}</template></Column>
@@ -860,12 +887,13 @@ onMounted(load);
           <div class="grid formgrid p-fluid">
             <div class="field col-12 md:col-3"><label>Importe USD</label><InputNumber v-model="cobroForm.importeUsd" :min="0.01" :max="cobrosData.saldoUsd" :min-fraction-digits="2" :max-fraction-digits="2" locale="es-AR" required /></div>
             <div class="field col-12 md:col-3"><label>Fecha</label><AppDatePicker v-model="cobroForm.fechaCobro" :min-date="cobroSale?.fechaVenta" :max-date="isoDate()" required /></div>
-            <div class="field col-12 md:col-3"><label>Cobrado en</label><Select v-model="cobroForm.monedaCobro" :options="currencyOptions" option-label="label" option-value="value" /></div>
-            <div class="field col-12 md:col-3"><label>Cotización</label><InputNumber v-model="cobroForm.cotizacion" :min="0.01" :min-fraction-digits="2" :max-fraction-digits="4" locale="es-AR" /><small v-if="pesosACobrar !== null">Pesos a cobrar: ARS {{ pesosACobrar.toLocaleString('es-AR', { minimumFractionDigits:2, maximumFractionDigits:2 }) }}</small></div>
+            <div v-if="usaCuentasCaja" class="field col-12 md:col-3"><label for="cajaCobro">Caja</label><Select input-id="cajaCobro" v-model="cobroForm.cuentaCajaId" :options="opcionesCajaCobro" option-label="etiqueta" option-value="id" /></div>
+            <div v-else class="field col-12 md:col-3"><label>Cobrado en</label><Select v-model="cobroForm.monedaCobro" :options="currencyOptions" option-label="label" option-value="value" /></div>
+            <div v-if="!usaCuentasCaja || requiereCotizacion(cajaCobro)" class="field col-12 md:col-3"><label>Cotización</label><InputNumber v-model="cobroForm.cotizacion" :min="0.01" :min-fraction-digits="2" :max-fraction-digits="4" locale="es-AR" /><small v-if="pesosACobrar !== null">Pesos a cobrar: ARS {{ pesosACobrar.toLocaleString('es-AR', { minimumFractionDigits:2, maximumFractionDigits:2 }) }}</small></div>
             <div class="field col-12 md:col-4"><label>Medio de pago</label><Select v-model="cobroForm.medioPago" :options="medioPagoOptions" /></div>
             <div class="field col-12 md:col-8"><label>Observación</label><InputText v-model="cobroForm.observaciones" maxlength="500" /></div>
           </div>
-          <small class="block mb-2">Si cargás un cobro de días anteriores, ajustá la cotización a la de ese día.</small>
+          <small v-if="!usaCuentasCaja || requiereCotizacion(cajaCobro)" class="block mb-2">Si cargás un cobro de días anteriores, ajustá la cotización a la de ese día.</small>
           <div class="text-right"><AppButton type="submit" label="Registrar cobro" :loading="cobrosSaving" /></div>
         </form>
         <form v-if="anularId" class="card p-3" @submit.prevent="anularCobro"><label>Motivo de anulación</label><Textarea v-model="motivoAnulacion" rows="2" maxlength="500" class="w-full mb-2" required /><div class="text-right"><AppButton label="Confirmar anulación" severity="danger" type="submit" /></div></form>

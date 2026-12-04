@@ -16,10 +16,16 @@ import { auth } from "@/auth";
 import { branchContext } from "@/branchContext";
 import { TABLE_ROWS, TABLE_ROWS_OPTIONS } from "@/shared/tablePagination";
 import { montoEnUsd, validarCotizacion, type MonedaCaja } from "@/monedaCaja";
+import {
+  SOLO_ADMIN_BANCO, cajaPorDefecto, calcularTransferencia, etiquetaCaja, puedeMoverCaja, requiereCotizacion,
+  useCuentasCaja, type CuentaCaja,
+} from "@/cuentasCaja";
 
 const activeBranchName = computed(() => branchContext.state.active?.nombre ?? auth.state.user?.sucursalNombre);
 const hasActiveBranch = computed(() => Boolean(branchContext.state.active?.id ?? auth.state.user?.sucursalId));
-const data = ref<any>({ saldo: 0, movimientos: [] }),
+const esAdmin = computed(() => auth.state.user?.rol === "Administrador");
+const { usaCuentasCaja, cargar: cargarCuentas } = useCuentasCaja();
+const data = ref<any>({ saldo: 0, movimientos: [], cuentas: [] }),
   show = ref(false),
   error = ref(""),
   loadError = ref(""),
@@ -27,18 +33,40 @@ const data = ref<any>({ saldo: 0, movimientos: [] }),
   editingMovement = ref<any | null>(null),
   observation = ref(""),
   observationError = ref("");
-const form = ref({ tipo: "Ingreso", monto: 0, concepto: "", moneda: "USD" as MonedaCaja, cotizacion: null as number | null });
+const form = ref({
+  tipo: "Ingreso", monto: 0, concepto: "", moneda: "USD" as MonedaCaja, cotizacion: null as number | null,
+  cuentaCajaId: null as string | null,
+});
 const saving = ref(false);
 const blueVenta = ref<number | null>(null);
+const TODAS = "todas";
+const filtroCuenta = ref(TODAS);
 const moneyArs = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS" });
 const currencyOptions = [{ label: "Dólares", value: "USD" }, { label: "Pesos", value: "ARS" }];
-const equivalentUsd = computed(() => montoEnUsd(form.value.monto, form.value.moneda, form.value.cotizacion));
+
+// Con varias cajas: la caja elegida define la moneda; sin ellas, sigue el selector de moneda de siempre.
+const cuentas = computed<CuentaCaja[]>(() => data.value.cuentas ?? []);
+const cuentasActivas = computed(() => cuentas.value.filter(x => x.activa !== false));
+const opcionesMovimiento = computed(() => cuentasActivas.value.map(x => ({
+  ...x, etiqueta: etiquetaCaja(x), bloqueada: !puedeMoverCaja(x, esAdmin.value),
+})));
+const opcionesFiltro = computed(() => [{ id: TODAS, etiqueta: "Todas las cajas" },
+  ...cuentas.value.map(x => ({ id: x.id, etiqueta: etiquetaCaja(x) }))]);
+const cuentaForm = computed(() => cuentas.value.find(x => x.id === form.value.cuentaCajaId) ?? null);
+const monedaForm = computed<MonedaCaja>(() => usaCuentasCaja.value ? cuentaForm.value?.moneda ?? "USD" : form.value.moneda);
+const equivalentUsd = computed(() => montoEnUsd(form.value.monto, monedaForm.value, form.value.cotizacion));
+const hayBancoBloqueado = computed(() => !esAdmin.value && cuentasActivas.value.some(x => x.tipo === "Banco"));
+
+// Con varias cajas conviven dólares y pesos: el código de moneda evita confundir dos "$".
+function formatSaldo(valor: number, moneda: MonedaCaja) {
+  return new Intl.NumberFormat("es-AR", { style: "currency", currency: moneda, currencyDisplay: "code" }).format(valor ?? 0);
+}
 
 async function load() {
   loading.value = true;
   loadError.value = "";
   try {
-    data.value = (await http.get("/caja")).data;
+    data.value = (await http.get("/caja", { params: filtroCuenta.value !== TODAS ? { cuentaId: filtroCuenta.value } : {} })).data;
   } catch (e: any) {
     loadError.value = apiErrorMessage(e, "No se pudo cargar la caja.");
   } finally {
@@ -47,24 +75,84 @@ async function load() {
 }
 
 function openForm(tipo: "Ingreso" | "Retiro") {
-  form.value = { tipo, monto: 0, concepto: "", moneda: "USD", cotizacion: null };
+  const disponibles = cuentasActivas.value.filter(x => puedeMoverCaja(x, esAdmin.value));
+  form.value = { tipo, monto: 0, concepto: "", moneda: "USD", cotizacion: null, cuentaCajaId: usaCuentasCaja.value ? cajaPorDefecto(disponibles) : null };
   error.value = "";
   show.value = true;
 }
 
+function onCuentaChange() {
+  if (requiereCotizacion(cuentaForm.value)) { if (!form.value.cotizacion) form.value.cotizacion = blueVenta.value; }
+  else form.value.cotizacion = null;
+}
+
 async function save() {
-  const currencyError = validarCotizacion(form.value.moneda, form.value.cotizacion);
+  if (usaCuentasCaja.value && !cuentaForm.value) { error.value = "Elegí la caja."; return; }
+  if (usaCuentasCaja.value && !puedeMoverCaja(cuentaForm.value, esAdmin.value)) { error.value = SOLO_ADMIN_BANCO; return; }
+  const currencyError = validarCotizacion(monedaForm.value, form.value.cotizacion);
   if (currencyError) { error.value = currencyError; return; }
   if (saving.value) return;
   saving.value = true;
   try {
-    await http.post("/caja/movimientos", form.value);
+    const { cuentaCajaId, moneda, ...rest } = form.value;
+    await http.post("/caja/movimientos", usaCuentasCaja.value
+      ? { ...rest, cuentaCajaId, cotizacion: monedaForm.value === "ARS" ? rest.cotizacion : null }
+      : { ...rest, moneda });
     show.value = false;
     await load();
   } catch (e: any) {
     error.value = apiErrorMessage(e, "No se pudo registrar el movimiento.");
   } finally {
     saving.value = false;
+  }
+}
+
+// ── Transferencias entre cajas ───────────────────────────────────────────────
+const showTransfer = ref(false);
+const transferError = ref("");
+const transferSaving = ref(false);
+const transfer = ref({ origenId: null as string | null, destinoId: null as string | null, importe: 0, cotizacion: null as number | null, observacion: "" });
+const origen = computed(() => cuentas.value.find(x => x.id === transfer.value.origenId) ?? null);
+const destino = computed(() => cuentas.value.find(x => x.id === transfer.value.destinoId) ?? null);
+const transferUsaPesos = computed(() => origen.value?.moneda === "ARS" || destino.value?.moneda === "ARS");
+const transferCalculo = computed(() => origen.value && destino.value
+  ? calcularTransferencia(origen.value.moneda, destino.value.moneda, transfer.value.importe, transfer.value.cotizacion)
+  : null);
+const opcionesDestino = computed(() => opcionesMovimiento.value.filter(x => x.id !== transfer.value.origenId));
+
+function openTransfer() {
+  const disponibles = cuentasActivas.value.filter(x => puedeMoverCaja(x, esAdmin.value));
+  transfer.value = { origenId: cajaPorDefecto(disponibles), destinoId: null, importe: 0, cotizacion: null, observacion: "" };
+  transferError.value = "";
+  showTransfer.value = true;
+}
+
+function onTransferCajaChange() {
+  if (transfer.value.destinoId === transfer.value.origenId) transfer.value.destinoId = null;
+  if (transferUsaPesos.value) { if (!transfer.value.cotizacion) transfer.value.cotizacion = blueVenta.value; }
+  else transfer.value.cotizacion = null;
+}
+
+async function saveTransfer() {
+  transferError.value = "";
+  if (!origen.value || !destino.value) { transferError.value = "Elegí la caja de origen y la de destino."; return; }
+  if (origen.value.id === destino.value.id) { transferError.value = "Elegí cajas de origen y destino distintas."; return; }
+  if (!puedeMoverCaja(origen.value, esAdmin.value) || !puedeMoverCaja(destino.value, esAdmin.value)) { transferError.value = SOLO_ADMIN_BANCO; return; }
+  if (!(transfer.value.importe > 0)) { transferError.value = "El importe debe ser mayor que cero."; return; }
+  if (transferUsaPesos.value && !(transfer.value.cotizacion && transfer.value.cotizacion > 0)) {
+    transferError.value = "Ingresá la cotización del dólar para transferir con pesos."; return;
+  }
+  if (!transfer.value.observacion.trim()) { transferError.value = "La observación es obligatoria."; return; }
+  if (transferSaving.value) return;
+  transferSaving.value = true;
+  try {
+    await http.post("/caja/transferencias", { ...transfer.value, cotizacion: transferUsaPesos.value ? transfer.value.cotizacion : null });
+    showTransfer.value = false;
+    await load();
+  } catch (e: any) {
+    transferError.value = apiErrorMessage(e, "No se pudo registrar la transferencia.");
+  } finally {
+    transferSaving.value = false;
   }
 }
 
@@ -95,12 +183,14 @@ async function saveObservation() {
 }
 
 function exportCsv() {
+  const conCaja = usaCuentasCaja.value;
   downloadCsv(
     `caja-${new Date().toISOString().slice(0, 10)}.csv`,
-    ["Fecha", "Tipo", "Observación", "Usuario", "Monto USD", "Moneda", "Importe moneda", "Cotización"],
+    ["Fecha", "Tipo", ...(conCaja ? ["Caja"] : []), "Observación", "Usuario", "Monto USD", "Moneda", "Importe moneda", "Cotización"],
     data.value.movimientos.map((m: any) => [
       new Date(m.fecha).toLocaleString("es-AR"),
       m.tipo,
+      ...(conCaja ? [m.cuentaNombre ?? ""] : []),
       m.concepto,
       m.usuario,
       m.tipo === "Retiro" ? -m.monto : m.monto,
@@ -114,7 +204,7 @@ function closeObservation() {
 }
 
 onMounted(async () => {
-  await load();
+  await Promise.all([load(), cargarCuentas()]);
   try { blueVenta.value = (await http.get('/cotizaciones/dolares')).data?.blue?.venta ?? null; } catch { blueVenta.value = null; }
 });
 </script>
@@ -131,6 +221,8 @@ onMounted(async () => {
           :disabled="!data.movimientos.length"
           @click="exportCsv"
         />
+        <AppButton v-if="usaCuentasCaja" label="Transferir entre cajas" icon="pi pi-arrow-right-arrow-left" severity="secondary"
+          :disabled="!hasActiveBranch || cuentasActivas.length < 2" @click="openTransfer" />
         <AppButton label="Ingresar dinero" icon="pi pi-plus" :disabled="!hasActiveBranch" @click="openForm('Ingreso')" />
         <AppButton label="Retirar dinero" severity="danger" :disabled="!hasActiveBranch" @click="openForm('Retiro')" />
       </div>
@@ -146,7 +238,25 @@ onMounted(async () => {
     </Message>
 
     <template v-else>
-      <div class="summary-metrics">
+      <div v-if="usaCuentasCaja" class="summary-metrics caja-total-row">
+        <article class="card metric">
+          <small>Saldo (equivalente en USD)</small>
+          <strong>{{ money(data.saldo) }}</strong>
+          <em>Calculado desde el historial</em>
+        </article>
+      </div>
+      <div v-if="usaCuentasCaja" class="summary-metrics caja-cuentas">
+        <article v-for="cuenta in cuentas" :key="cuenta.id" class="card metric caja-cuenta" :class="{ inactiva: cuenta.activa === false }">
+          <small class="caja-cuenta-nombre">{{ cuenta.nombre }}</small>
+          <strong>{{ formatSaldo(cuenta.saldo ?? 0, cuenta.moneda) }}</strong>
+          <span class="caja-cuenta-tags">
+            <Tag :value="cuenta.moneda" severity="secondary" />
+            <Tag v-if="cuenta.tipo === 'Banco'" value="Banco" severity="info" />
+            <Tag v-if="cuenta.activa === false" value="Inactiva" severity="warn" />
+          </span>
+        </article>
+      </div>
+      <div v-else class="summary-metrics">
         <article class="card metric">
           <small>Saldo (equivalente en USD)</small>
           <strong>{{ money(data.saldo) }}</strong>
@@ -154,6 +264,16 @@ onMounted(async () => {
         </article>
         <article class="card metric"><small>Dólares en caja</small><strong>{{ money(data.saldoUsd ?? 0) }}</strong></article>
         <article class="card metric"><small>Pesos en caja</small><strong>{{ moneyArs.format(data.saldoArs ?? 0) }}</strong></article>
+      </div>
+
+      <Message v-if="usaCuentasCaja && hayBancoBloqueado" severity="info" class="mb-2" :closable="false">
+        Las cajas de banco solo las mueve a mano un administrador. Los cobros de ventas y cuotas sí pueden ir al banco.
+      </Message>
+
+      <div v-if="usaCuentasCaja" class="caja-filtro flex align-items-center gap-2 mb-2">
+        <label for="filtroCaja" class="text-sm">Caja</label>
+        <Select input-id="filtroCaja" v-model="filtroCuenta" :options="opcionesFiltro" option-label="etiqueta" option-value="id"
+          size="small" class="caja-filtro-select" @change="load" />
       </div>
 
       <div class="table-panel">
@@ -177,9 +297,11 @@ onMounted(async () => {
           </Column>
           <Column header="Tipo">
             <template #body="{ data: m }">
-              <Tag :value="m.tipo" :severity="m.tipo === 'Retiro' ? 'warn' : 'success'" />
+              <Tag :value="m.esTransferencia ? 'Transferencia' : m.tipo"
+                :severity="m.esTransferencia ? 'info' : m.tipo === 'Retiro' ? 'warn' : 'success'" />
             </template>
           </Column>
+          <Column v-if="usaCuentasCaja" field="cuentaNombre" header="Caja" body-class="cell-wrap" />
           <Column field="concepto" header="Observación" body-class="cell-wrap" />
           <Column field="usuario" header="Usuario" />
           <Column field="monedaCobro" header="Moneda" />
@@ -219,28 +341,34 @@ onMounted(async () => {
         <Message v-if="error" severity="error" class="mb-3" :closable="false">{{ error }}</Message>
 
         <div class="grid formgrid p-fluid">
-          <div class="field col-12 md:col-6">
+          <div v-if="usaCuentasCaja" class="field col-12" :class="{ 'md:col-6': requiereCotizacion(cuentaForm) }">
+            <label for="movimientoCaja">Caja</label>
+            <Select input-id="movimientoCaja" v-model="form.cuentaCajaId" :options="opcionesMovimiento" option-label="etiqueta"
+              option-value="id" option-disabled="bloqueada" @change="onCuentaChange" />
+            <small v-if="hayBancoBloqueado" class="text-color-secondary">{{ SOLO_ADMIN_BANCO }}</small>
+          </div>
+          <div v-else class="field col-12 md:col-6">
             <label>Moneda</label>
             <Select v-model="form.moneda" :options="currencyOptions" option-label="label" option-value="value"
               @change="() => { if (form.moneda === 'ARS' && !form.cotizacion) form.cotizacion = blueVenta; if (form.moneda === 'USD') form.cotizacion = null }" />
           </div>
-          <div v-if="form.moneda === 'ARS'" class="field col-12 md:col-6">
+          <div v-if="monedaForm === 'ARS'" class="field col-12 md:col-6">
             <label>Cotización (ARS por USD)</label>
             <InputNumber v-model="form.cotizacion" :min="0.0001" :min-fraction-digits="2" :max-fraction-digits="4" required />
           </div>
           <div class="field col-12">
-            <label>Monto ({{ form.moneda }})</label>
+            <label>Monto ({{ monedaForm }})</label>
             <InputNumber
               v-model="form.monto"
               :min="0.01"
               :min-fraction-digits="2"
               :max-fraction-digits="2"
               mode="currency"
-              :currency="form.moneda"
+              :currency="monedaForm"
               locale="es-AR"
               required
             />
-            <small v-if="form.moneda === 'ARS' && equivalentUsd !== null" class="text-color-secondary">Equivale a {{ money(equivalentUsd) }}</small>
+            <small v-if="monedaForm === 'ARS' && equivalentUsd !== null" class="text-color-secondary">Equivale a {{ money(equivalentUsd) }}</small>
           </div>
           <div class="field col-12">
             <label>Observación / motivo</label>
@@ -268,6 +396,49 @@ onMounted(async () => {
       </form>
     </Dialog>
 
+    <Dialog v-model:visible="showTransfer" modal header="Transferir entre cajas" :style="{ width: 'min(520px, 96vw)' }">
+      <form @submit.prevent="saveTransfer">
+        <p class="mt-0">Sale de una caja y entra en otra: el saldo total no cambia.</p>
+        <Message v-if="transferError" severity="error" class="mb-3" :closable="false">{{ transferError }}</Message>
+        <div class="grid formgrid p-fluid">
+          <div class="field col-12 md:col-6">
+            <label for="transferOrigen">Desde</label>
+            <Select input-id="transferOrigen" v-model="transfer.origenId" :options="opcionesMovimiento" option-label="etiqueta"
+              option-value="id" option-disabled="bloqueada" @change="onTransferCajaChange" />
+            <small v-if="origen" class="text-color-secondary">Saldo: {{ formatSaldo(origen.saldo ?? 0, origen.moneda) }}</small>
+          </div>
+          <div class="field col-12 md:col-6">
+            <label for="transferDestino">Hacia</label>
+            <Select input-id="transferDestino" v-model="transfer.destinoId" :options="opcionesDestino" option-label="etiqueta"
+              option-value="id" option-disabled="bloqueada" placeholder="Elegí la caja" @change="onTransferCajaChange" />
+          </div>
+          <div class="field col-12" :class="{ 'md:col-6': transferUsaPesos }">
+            <label for="transferImporte">Importe ({{ origen?.moneda ?? 'USD' }})</label>
+            <InputNumber input-id="transferImporte" v-model="transfer.importe" :min="0.01" :min-fraction-digits="2" :max-fraction-digits="2"
+              mode="currency" :currency="origen?.moneda ?? 'USD'" locale="es-AR" required />
+          </div>
+          <div v-if="transferUsaPesos" class="field col-12 md:col-6">
+            <label for="transferCotizacion">Cotización (ARS por USD)</label>
+            <InputNumber input-id="transferCotizacion" v-model="transfer.cotizacion" :min="0.0001" :min-fraction-digits="2" :max-fraction-digits="4" required />
+          </div>
+          <div v-if="destino && transferCalculo && transfer.importe > 0" class="col-12 mb-2">
+            <Message severity="secondary" :closable="false">
+              Se acreditan <b>{{ formatSaldo(transferCalculo.acreditado, destino.moneda) }}</b> en {{ destino.nombre }}
+              <template v-if="transferUsaPesos"> (equivale a {{ formatSaldo(transferCalculo.montoUsd, "USD") }})</template>.
+            </Message>
+          </div>
+          <div class="field col-12">
+            <label for="transferObs">Observación / motivo</label>
+            <Textarea id="transferObs" v-model="transfer.observacion" maxlength="500" rows="3" placeholder="Ej.: depósito del efectivo en el banco" required auto-resize />
+          </div>
+        </div>
+        <div class="flex justify-content-end gap-2 mt-3">
+          <AppButton type="button" label="Cancelar" severity="secondary" @click="showTransfer = false" />
+          <AppButton type="submit" label="Confirmar transferencia" :loading="transferSaving" :disabled="transferSaving" />
+        </div>
+      </form>
+    </Dialog>
+
     <Dialog
       :visible="editingMovement !== null"
       modal
@@ -285,7 +456,9 @@ onMounted(async () => {
         <div class="field">
           <label>Observación / motivo</label>
           <Textarea v-model="observation" maxlength="500" rows="4" required auto-resize />
-          <small class="text-color-secondary">El tipo y el monto del movimiento no se modificarán.</small>
+          <small class="text-color-secondary">
+            El tipo y el monto del movimiento no se modificarán.<template v-if="editingMovement.esTransferencia"> En una transferencia se edita solo esta pata.</template>
+          </small>
         </div>
 
         <div class="flex justify-content-end gap-2 mt-4">
@@ -296,3 +469,37 @@ onMounted(async () => {
     </Dialog>
   </section>
 </template>
+
+<style scoped>
+.caja-total-row {
+  grid-template-columns: 1fr;
+}
+.caja-cuentas {
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+}
+.caja-cuentas strong {
+  font-size: 1.1rem !important;
+  overflow-wrap: anywhere;
+}
+.caja-cuenta-nombre {
+  overflow-wrap: anywhere;
+}
+.caja-cuenta-tags {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.35rem;
+}
+.caja-cuenta.inactiva {
+  opacity: 0.75;
+}
+.caja-filtro-select {
+  width: min(22rem, 100%);
+}
+@media (max-width: 480px) {
+  .caja-cuentas {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+</style>

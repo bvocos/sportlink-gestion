@@ -42,6 +42,8 @@ public static class AuthEndpoints
         var usaImportaciones = sucursalId.HasValue
             ? await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId.Value).Select(x => (bool?)x.UsaImportaciones).SingleOrDefaultAsync(ct) ?? true
             : true;
+        var usaCuentasCaja = sucursalId.HasValue
+            && await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId.Value).Select(x => x.UsaCuentasCaja).SingleOrDefaultAsync(ct);
         return Results.Ok(new
         {
         id = user.FindFirstValue(ClaimTypes.NameIdentifier),
@@ -52,7 +54,8 @@ public static class AuthEndpoints
         debeCambiarPassword = user.HasClaim("cambiar_password", "true"),
         sucursalId,
         sucursalNombre = user.FindFirstValue("sucursal_nombre"),
-        usaImportaciones
+        usaImportaciones,
+        usaCuentasCaja
         });
     }
 

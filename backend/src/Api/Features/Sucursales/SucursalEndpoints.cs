@@ -13,7 +13,7 @@ public record SucursalRequest(string Nombre, Guid? DepositoPropioId, int? PuntoV
     string? NombreDeposito = null, string? RazonSocial = null, string? Cuit = null,
     string? CondicionIva = null, string? DomicilioFiscal = null, string? Localidad = null,
     string? Telefono = null, string? Email = null, DateOnly? InicioActividades = null,
-    string? IngresosBrutos = null, bool UsaImportaciones = true);
+    string? IngresosBrutos = null, bool UsaImportaciones = true, bool? UsaCuentasCaja = null);
 public record EstadoMaestroRequest(bool Activo);
 
 public static class SucursalEndpoints
@@ -52,13 +52,13 @@ public static class SucursalEndpoints
         string DepositoPropioNombre, int? PuntoVentaAfip, bool Activo, string? RazonSocial,
         string? Cuit, string? CondicionIva, string? DomicilioFiscal, string? Localidad,
         string? Telefono, string? Email, DateOnly? InicioActividades, string? IngresosBrutos,
-        int UsuariosAsignados, bool TieneLogo, DateTimeOffset? LogoActualizado, bool UsaImportaciones);
+        int UsuariosAsignados, bool TieneLogo, DateTimeOffset? LogoActualizado, bool UsaImportaciones, bool UsaCuentasCaja);
     private static SucursalResponse SucursalDto(Sucursal x, int usuariosAsignados = 0,
         bool tieneLogo = false, DateTimeOffset? logoActualizado = null) => new(
         x.Id, x.Nombre, x.DepositoPropioId, x.DepositoPropio.Nombre, x.PuntoVentaAfip,
         x.Activo, x.RazonSocial, x.Cuit, x.CondicionIva, x.DomicilioFiscal, x.Localidad,
         x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, usuariosAsignados,
-        tieneLogo, logoActualizado, x.UsaImportaciones);
+        tieneLogo, logoActualizado, x.UsaImportaciones, x.UsaCuentasCaja);
     private static string? Clean(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
     internal static string? NormalizeCuit(string? value)
     {
@@ -110,6 +110,8 @@ public static class SucursalEndpoints
         x.Localidad = Clean(r.Localidad); x.Telefono = Clean(r.Telefono); x.Email = Clean(r.Email);
         x.InicioActividades = r.InicioActividades; x.IngresosBrutos = Clean(r.IngresosBrutos);
         x.UsaImportaciones = r.UsaImportaciones;
+        // null = no cambiar (clientes anteriores a las cajas).
+        if (r.UsaCuentasCaja.HasValue) x.UsaCuentasCaja = r.UsaCuentasCaja.Value;
     }
 
     private static async Task<IReadOnlyList<object>> ListDepositos(ClaimsPrincipal u, AppDbContext db, CancellationToken ct) =>
@@ -192,7 +194,7 @@ public static class SucursalEndpoints
                 x.Id, x.Nombre, x.DepositoPropioId, x.DepositoPropio.Nombre, x.PuntoVentaAfip,
                 x.Activo, x.RazonSocial, x.Cuit, x.CondicionIva, x.DomicilioFiscal, x.Localidad,
                 x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, x.Usuarios.Count,
-                x.Logo != null, x.Logo == null ? null : x.Logo.UpdatedAt, x.UsaImportaciones))
+                x.Logo != null, x.Logo == null ? null : x.Logo.UpdatedAt, x.UsaImportaciones, x.UsaCuentasCaja))
             .ToListAsync(ct);
     private static async Task<IResult?> CommonValidation(SucursalRequest r, Guid? except, AppDbContext db, CancellationToken ct)
     {
@@ -227,6 +229,7 @@ public static class SucursalEndpoints
                 }
                 var x = new Sucursal { DepositoPropioId = d.Id, DepositoPropio = d }; Apply(x, r);
                 db.Add(x); await db.SaveChangesAsync(ct); d.SucursalId = x.Id; await db.SaveChangesAsync(ct);
+                await CuentasCajaService.EnsureDefaults(db, x.Id, ct);
                 await tx.CommitAsync(ct); return Results.Created($"/api/sucursales/{x.Id}", SucursalDto(x));
             }
             catch (DbUpdateException)
@@ -247,6 +250,14 @@ public static class SucursalEndpoints
             if (d is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["depositoPropioId"] = ["Seleccioná un depósito activo."] });
             if (d.SucursalId.HasValue && d.SucursalId != id) return Results.Conflict(new { message = "El depósito seleccionado pertenece a otra sucursal." });
             d.SucursalId = id; x.DepositoPropioId = d.Id; x.DepositoPropio = d;
+        }
+        if (x.UsaCuentasCaja && r.UsaCuentasCaja == false)
+        {
+            var saldos = await CuentasCajaService.Saldos(db, id, ct);
+            var adicionales = await db.CuentasCaja.IgnoreQueryFilters().Where(c => c.SucursalId == id && !c.EsPredeterminada)
+                .Select(c => c.Id).ToListAsync(ct);
+            if (adicionales.Any(c => saldos.GetValueOrDefault(c).Saldo != 0))
+                return Results.Conflict(new { message = "Hay cajas adicionales con saldo. Transferilo a las cajas de efectivo antes de dejar de usar varias cajas." });
         }
         Apply(x, r);
         try { await db.SaveChangesAsync(ct); }

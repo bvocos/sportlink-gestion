@@ -23,6 +23,7 @@ import { importeEnPesos, validarCotizacion, type MonedaCaja } from '@/monedaCaja
 import { isoDate } from '@/shared/dateFilters'
 import { entregaAutomatica, equivalenteArs, saldoVenta } from '@/ventaSaldo'
 import { controlaStock, depositoPorDefecto, etiquetaDeposito, productosParaDeposito, requiereCodigoImportacion } from '@/depositoStock'
+import { cajaPorDefecto, opcionesCaja, useCuentasCaja } from '@/cuentasCaja'
 
 const router = useRouter()
 const route = useRoute()
@@ -41,6 +42,9 @@ const importacionOptions = ref<Record<string, any[]>>({})
 const blueVenta = ref<number | null>(null)
 const entregaModificada = ref(false)
 const currencyOptions = [{ label: 'Dólares', value: 'USD' }, { label: 'Pesos', value: 'ARS' }]
+// Con varias cajas, la caja reemplaza a "Cobrado en" y define la moneda de la entrega.
+const { usaCuentasCaja, cuentas: cuentasCaja, cargar: cargarCuentas, buscar: buscarCaja } = useCuentasCaja()
+const opcionesCajaEntrega = computed(() => opcionesCaja(cuentasCaja.value))
 
 const estados = ['Confirmada', 'Futura', 'Entregada', 'Cancelada']
 const formasPago = ['Contado', 'Transferencia', 'Cheque', 'Cuotas', 'Otros']
@@ -63,6 +67,7 @@ const form = ref({
   sucursalId: '', depositoId: '',
   montoEntrega: 0, formaPago: 'Contado', cantidadCuotas: null as number | null, estado: 'Confirmada',
   monedaEntrega: 'USD' as MonedaCaja, cotizacionEntrega: null as number | null,
+  cuentaCajaEntregaId: null as string | null,
   cotizacionVenta: null as number | null,
   fechaEntregaEstimada: null as string | null, costoEnvio: 0, otrosCostos: 0, alicuotaIvaId: '', observaciones: '',
 })
@@ -157,7 +162,7 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const [filters, masters] = await Promise.all([http.get('/ventas/filtros'), http.get('/maestros')])
+    const [filters, masters] = await Promise.all([http.get('/ventas/filtros'), http.get('/maestros'), cargarCuentas()])
     clientes.value = filters.data.clientes
     depositos.value = filters.data.depositos ?? []
     maestros.value = masters.data
@@ -167,6 +172,7 @@ async function load() {
     try { blueVenta.value = (await http.get('/cotizaciones/dolares')).data?.blue?.venta ?? null } catch { blueVenta.value = null }
     form.value.cotizacionVenta = blueVenta.value
     form.value.cotizacionEntrega = blueVenta.value
+    form.value.cuentaCajaEntregaId = usaCuentasCaja.value ? cajaPorDefecto(cuentasCaja.value) : null
     if (editingId.value) {
       const v = (await http.get(`/ventas/${editingId.value}`)).data
       // Una entrega ya guardada, incluso cero, siempre es una decisión manual:
@@ -182,6 +188,7 @@ async function load() {
         }],
         montoEntrega: v.montoEntrega, formaPago: v.formaPago, cantidadCuotas: v.cantidadCuotas,
         monedaEntrega: v.monedaEntrega ?? 'USD', cotizacionEntrega: v.cotizacionEntrega ?? null,
+        cuentaCajaEntregaId: usaCuentasCaja.value ? v.cuentaCajaEntregaId ?? cajaPorDefecto(cuentasCaja.value, v.monedaEntrega ?? 'USD') : null,
         cotizacionVenta: v.cotizacionVenta ?? null,
         estado: v.estado, fechaEntregaEstimada: v.fechaEntregaEstimada, costoEnvio: v.costoEnvio,
         otrosCostos: v.otrosCostos, alicuotaIvaId: v.alicuotaIvaId, observaciones: v.observaciones ?? '',
@@ -230,6 +237,10 @@ watch(() => form.value.depositoId, (value, previous) => {
   draft.value = line()
   editingLine.value = null
   showProductEntry.value = true
+})
+watch(() => form.value.cuentaCajaEntregaId, id => {
+  const caja = buscarCaja(id)
+  if (caja) form.value.monedaEntrega = caja.moneda
 })
 watch(() => form.value.monedaEntrega, moneda => {
   if (!form.value.cotizacionEntrega) form.value.cotizacionEntrega = form.value.cotizacionVenta ?? blueVenta.value
@@ -449,7 +460,12 @@ function markDeliveryEdited() { entregaModificada.value = true }
                 <InputNumber v-model="form.montoEntrega" :min="0" :max="totalProductos" :min-fraction-digits="2"
                   :max-fraction-digits="2" size="small" required @update:model-value="markDeliveryEdited" />
               </div>
-              <div class="field col-12 md:col-3">
+              <div v-if="usaCuentasCaja" class="field col-12 md:col-3">
+                <label for="cajaEntrega">Caja</label>
+                <Select input-id="cajaEntrega" v-model="form.cuentaCajaEntregaId" :options="opcionesCajaEntrega" option-label="etiqueta"
+                  option-value="id" size="small" />
+              </div>
+              <div v-else class="field col-12 md:col-3">
                 <label>Cobrado en</label>
                 <Select v-model="form.monedaEntrega" :options="currencyOptions" option-label="label" option-value="value" size="small" />
               </div>

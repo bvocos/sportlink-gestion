@@ -10,8 +10,8 @@ using System.Text.Json;
 namespace Api.Features.Ventas;
 
 public sealed record RegistrarCobroVentaRequest(decimal ImporteUsd, DateOnly FechaCobro,
-    MonedaCaja MonedaCobro = MonedaCaja.USD, decimal? Cotizacion = null,
-    string? MedioPago = null, string? Observaciones = null);
+    MonedaCaja? MonedaCobro = null, decimal? Cotizacion = null,
+    string? MedioPago = null, string? Observaciones = null, Guid? CuentaCajaId = null);
 public sealed record AnularCobroVentaRequest(string? Motivo);
 
 internal static class VentaSaldo
@@ -53,6 +53,9 @@ public static class CobroVentaEndpoints
             { x.Id, x.FechaCobro, x.MedioPago, x.NumeroRecibo, x.Anulado, x.MotivoAnulacion }) });
         var collected = charges.Where(x => !x.Anulado).Sum(x => x.ImporteUsd);
         var balance = VentaSaldo.Calcular(sale.PrecioTotal, sale.MontoEntrega, collected);
+        var cajas = await db.CuentasCaja.IgnoreQueryFilters().AsNoTracking().Where(x => x.SucursalId == sale.SucursalId)
+            .ToDictionaryAsync(x => x.Id, x => x.Nombre, ct);
+        string? CajaNombre(Guid? id) => id.HasValue && cajas.TryGetValue(id.Value, out var nombre) ? nombre : null;
         return Results.Ok(new
         {
             sale.Id, sale.SeguimientoSaldo, sale.FormaPago, sale.Estado, sale.CotizacionVenta,
@@ -63,10 +66,11 @@ public static class CobroVentaEndpoints
                 importeMoneda = sale.MonedaEntrega == MonedaCaja.ARS
                     ? MonedaCajaService.ImporteCobrado(sale.MontoEntrega, sale.MonedaEntrega, sale.CotizacionEntrega)
                     : sale.MontoEntrega,
-                cotizacion = sale.CotizacionEntrega, fecha = sale.FechaVenta },
+                cotizacion = sale.CotizacionEntrega, fecha = sale.FechaVenta,
+                cuentaCajaId = sale.CuentaCajaEntregaId, cuentaNombre = CajaNombre(sale.CuentaCajaEntregaId) },
             cobros = charges.Select(x => new { x.Id, x.FechaCobro, x.ImporteUsd, x.MonedaCobro,
                 x.ImporteMonedaCobro, x.Cotizacion, x.MedioPago, x.Observaciones, x.NumeroRecibo,
-                x.Anulado, x.AnuladoPor, x.AnuladoAt, x.MotivoAnulacion }),
+                x.Anulado, x.AnuladoPor, x.AnuladoAt, x.MotivoAnulacion, x.CuentaCajaId, cuentaNombre = CajaNombre(x.CuentaCajaId) }),
             cobradoUsd = sale.MontoEntrega + collected,
             saldoUsd = sale.SeguimientoSaldo && sale.FormaPago != FormaPago.Cuotas && sale.Estado != EstadoVenta.Cancelada ? balance : 0m,
             saldoArs = sale.CotizacionVenta is > 0 ? decimal.Round(balance * sale.CotizacionVenta.Value, 2) : (decimal?)null,
@@ -79,6 +83,19 @@ public static class CobroVentaEndpoints
     {
         var errors = Validate(request);
         if (errors.Count > 0) return Results.ValidationProblem(errors);
+        var saleBranch = await VentaEndpoints.VisibleQuery(db.Ventas.AsNoTracking(), user).Where(x => x.Id == id)
+            .Select(x => (Guid?)x.SucursalId).SingleOrDefaultAsync(ct);
+        if (saleBranch is null) return Results.NotFound();
+        var resuelta = await CuentasCajaService.ResolverCaja(db, saleBranch.Value, request.CuentaCajaId, request.MonedaCobro, ct);
+        if (resuelta.Error is not null)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["cuentaCajaId"] = [resuelta.Error] });
+        var moneda = resuelta.Cuenta!.Moneda;
+        var currencyError = MonedaCajaService.Validate(moneda, request.Cotizacion);
+        if (currencyError is not null)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["cotizacion"] = [currencyError] });
+        if (db.Entry(resuelta.Cuenta).State == EntityState.Added) await db.SaveChangesAsync(ct);
+        var cuentaId = resuelta.Cuenta.Id;
+        var cotizacion = moneda == MonedaCaja.ARS ? request.Cotizacion : null;
         var strategy = db.Database.CreateExecutionStrategy();
         var attempt = 0;
         return await strategy.ExecuteAsync(async () =>
@@ -101,20 +118,21 @@ public static class CobroVentaEndpoints
             // la secuencia por sucursal. Serializable + el índice único resuelven la concurrencia.
             var lastNumber = await db.MovimientosCaja.Where(x => x.SucursalId == sale.SucursalId && x.NumeroRecibo != null)
                 .MaxAsync(x => (int?)x.NumeroRecibo, ct) ?? 0;
-            var received = request.MonedaCobro == MonedaCaja.ARS
-                ? MonedaCajaService.ImporteCobrado(request.ImporteUsd, request.MonedaCobro, request.Cotizacion)
+            var received = moneda == MonedaCaja.ARS
+                ? MonedaCajaService.ImporteCobrado(request.ImporteUsd, moneda, cotizacion)
                 : request.ImporteUsd;
             var charge = new CobroVenta { SucursalId = sale.SucursalId, VentaId = sale.Id,
-                FechaCobro = request.FechaCobro, ImporteUsd = request.ImporteUsd, MonedaCobro = request.MonedaCobro,
-                ImporteMonedaCobro = received, Cotizacion = request.Cotizacion, MedioPago = request.MedioPago!.Trim(),
+                FechaCobro = request.FechaCobro, ImporteUsd = request.ImporteUsd, MonedaCobro = moneda,
+                ImporteMonedaCobro = received, Cotizacion = cotizacion, MedioPago = request.MedioPago!.Trim(),
+                CuentaCajaId = cuentaId,
                 Observaciones = Clean(request.Observaciones), NumeroRecibo = lastNumber + 1 };
             db.CobrosVenta.Add(charge);
             await db.SaveChangesAsync(ct);
             // Fecha es el momento de registración en caja; FechaCobro conserva la fecha comercial editable.
             var movement = new MovimientoCaja { SucursalId = sale.SucursalId, VentaId = sale.Id, CobroVentaId = charge.Id,
                 Tipo = TipoMovimiento.Ingreso, Fecha = DateTimeOffset.UtcNow, Monto = request.ImporteUsd,
-                MonedaCobro = request.MonedaCobro, ImporteMonedaCobro = received,
-                CotizacionAplicada = request.Cotizacion,
+                MonedaCobro = moneda, ImporteMonedaCobro = received,
+                CotizacionAplicada = cotizacion, CuentaCajaId = cuentaId,
                 NumeroRecibo = charge.NumeroRecibo, Concepto = $"Cobro venta {sale.Id.ToString()[..8]} — saldo", Usuario = UserName(user) };
             db.MovimientosCaja.Add(movement);
             await db.SaveChangesAsync(ct);
@@ -146,12 +164,22 @@ public static class CobroVentaEndpoints
             var reversal = new MovimientoCaja { SucursalId = charge.SucursalId, VentaId = charge.VentaId,
                 CobroVentaId = charge.Id, Tipo = TipoMovimiento.Retiro, Fecha = DateTimeOffset.UtcNow,
                 Monto = charge.ImporteUsd, MonedaCobro = charge.MonedaCobro, ImporteMonedaCobro = charge.ImporteMonedaCobro,
-                CotizacionAplicada = charge.Cotizacion, Concepto = $"Anulación cobro venta {id.ToString()[..8]}", Usuario = UserName(user) };
+                CotizacionAplicada = charge.Cotizacion, CuentaCajaId = await CajaDelCobro(db, charge, ct),
+                Concepto = $"Anulación cobro venta {id.ToString()[..8]}", Usuario = UserName(user) };
             db.MovimientosCaja.Add(reversal); await db.SaveChangesAsync(ct); charge.MovimientoAnulacionId = reversal.Id;
             await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct);
             return (IResult)Results.Ok(new { charge.Id, charge.Anulado });
         });
     }
+
+    /// <summary>La reversa va a la misma caja del cobro (la del cobro, o la de su movimiento si el cobro es anterior a las cajas).</summary>
+    private static async Task<Guid> CajaDelCobro(AppDbContext db, CobroVenta charge, CancellationToken ct) =>
+        charge.CuentaCajaId
+        ?? await db.MovimientosCaja.IgnoreQueryFilters().Where(x => x.Id == charge.MovimientoCajaId).Select(x => (Guid?)x.CuentaCajaId).SingleOrDefaultAsync(ct)
+        ?? Guid.Empty;
+
+    private static Task<string?> NombreCaja(AppDbContext db, Guid cuentaId, CancellationToken ct) =>
+        db.CuentasCaja.IgnoreQueryFilters().Where(x => x.Id == cuentaId).Select(x => x.Nombre).SingleOrDefaultAsync(ct);
 
     private static async Task<IResult> EnableTracking(Guid id, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
     {
@@ -196,7 +224,8 @@ public static class CobroVentaEndpoints
             new ReciboPagoDto(charge.ImporteUsd, charge.MedioPago,
                 NumerosEnLetras.ConvertirDolares(charge.ImporteUsd),
                 charge.MonedaCobro == MonedaCaja.USD ? charge.Cotizacion : null,
-                charge.MonedaCobro, charge.ImporteMonedaCobro, charge.Cotizacion),
+                charge.MonedaCobro, charge.ImporteMonedaCobro, charge.Cotizacion,
+                Caja: branch.UsaCuentasCaja ? await NombreCaja(db, await CajaDelCobro(db, charge, ct), ct) : null),
             Concepto: $"PAGO A CUENTA {products.ToUpperInvariant()}",
             Observaciones: $"COBRO DE SALDO DE LA VENTA DEL {sale.FechaVenta:dd/MM/yyyy}",
             SaldoRestante: remaining, Anulado: charge.Anulado,
@@ -212,7 +241,7 @@ public static class CobroVentaEndpoints
         if (request.ImporteUsd <= 0) errors["importeUsd"] = ["El importe debe ser mayor que cero."];
         else if (decimal.Round(request.ImporteUsd, 2) != request.ImporteUsd)
             errors["importeUsd"] = ["El importe admite hasta 2 decimales."];
-        var currency = MonedaCajaService.Validate(request.MonedaCobro, request.Cotizacion);
+        var currency = request.MonedaCobro.HasValue ? MonedaCajaService.Validate(request.MonedaCobro.Value, request.Cotizacion) : null;
         if (currency is not null) errors["cotizacion"] = [currency];
         else if (request.Cotizacion.HasValue && request.Cotizacion <= 0)
             errors["cotizacion"] = ["La cotización debe ser mayor que cero."];

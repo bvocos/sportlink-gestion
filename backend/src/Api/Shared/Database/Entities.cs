@@ -15,6 +15,7 @@ public enum EstadoCuota { Pendiente, Pagada, PagadaParcial, Vencida }
 public enum TipoMovimiento { Ingreso, Retiro }
 public enum TipoMovimientoStock { Ingreso, Ajuste, AjusteSalida, SalidaPorVenta }
 public enum MonedaCaja { USD = 0, ARS = 1 }
+public enum TipoCuentaCaja { Efectivo = 0, Banco = 1 }
 public enum EstadoLoteStock { Disponible, Vendido }
 public enum EstadoPresupuesto { Borrador, Enviado, Aceptado, Rechazado, Vencido }
 public sealed class Deposito : AuditableEntity
@@ -49,6 +50,8 @@ public sealed class Sucursal : AuditableEntity
     public Deposito DepositoPropio { get; set; } = null!;
     public int? PuntoVentaAfip { get; set; }
     public bool UsaImportaciones { get; set; } = true;
+    /// <summary>true = la sucursal trabaja con varias cajas (efectivo, bancos). false = solo las dos predeterminadas.</summary>
+    public bool UsaCuentasCaja { get; set; }
     public bool Activo { get; set; } = true;
     public List<Usuario> Usuarios { get; set; } = [];
     public List<Deposito> Depositos { get; set; } = [];
@@ -138,6 +141,8 @@ public sealed class Venta : AuditableEntity, ISucursalScoped
     /// no por la configuración actual del depósito.
     /// </summary>
     public bool MueveStock { get; set; } = true;
+    /// <summary>Caja donde ingresó la entrega inicial; se conserva al editar la venta.</summary>
+    public Guid? CuentaCajaEntregaId { get; set; }
     public decimal CostoCompraUnitario { get; set; } public decimal CostoCompraTotal { get; set; }
     public decimal CostoEnvio { get; set; } public decimal OtrosCostos { get; set; } public decimal Iva { get; set; }
     public decimal GananciaBruta { get; set; } public decimal GananciaNeta { get; set; } public decimal Margen { get; set; }
@@ -157,6 +162,7 @@ public sealed class CobroVenta : AuditableEntity, ISucursalScoped
     public decimal? Cotizacion { get; set; }
     public string MedioPago { get; set; } = "";
     public string? Observaciones { get; set; }
+    public Guid? CuentaCajaId { get; set; }
     public Guid? MovimientoCajaId { get; set; }
     public int NumeroRecibo { get; set; }
     public bool Anulado { get; set; }
@@ -200,6 +206,23 @@ public sealed class MovimientoCaja : AuditableEntity, ISucursalScoped
     public decimal? CotizacionAplicada { get; set; }
     public string Concepto { get; set; } = ""; public string Usuario { get; set; } = "sistema"; public Guid? VentaId { get; set; } public Guid? CuotaId { get; set; }
     public Guid? CobroVentaId { get; set; }
+    public Guid CuentaCajaId { get; set; } public CuentaCaja? CuentaCaja { get; set; }
+    /// <summary>Agrupa las dos patas (retiro en origen, ingreso en destino) de una transferencia entre cajas.</summary>
+    public Guid? TransferenciaCajaId { get; set; }
+}
+/// <summary>
+/// Caja de una sucursal con moneda fija (efectivo o banco). Cada sucursal tiene dos predeterminadas
+/// ("Efectivo dólares" y "Efectivo pesos"), que son las únicas que se usan si la sucursal no trabaja con varias cajas.
+/// </summary>
+public sealed class CuentaCaja : AuditableEntity, ISucursalScoped
+{
+    public Guid SucursalId { get; set; } public Sucursal Sucursal { get; set; } = null!;
+    public string Nombre { get; set; } = "";
+    public MonedaCaja Moneda { get; set; }
+    public TipoCuentaCaja Tipo { get; set; }
+    public bool Activa { get; set; } = true;
+    public bool EsPredeterminada { get; set; }
+    public int Orden { get; set; }
 }
 public sealed class Gasto : AuditableEntity, ISucursalScoped
 {

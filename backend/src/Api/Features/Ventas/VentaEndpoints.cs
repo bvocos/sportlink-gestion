@@ -20,8 +20,8 @@ public record RegistrarVentaCommand(Guid ClienteId, DateOnly FechaVenta, Guid Ti
     DateOnly? FechaEntregaEstimada, string? Observaciones, decimal CostoCompraUnitario,
     decimal CostoEnvio, decimal OtrosCostos, Guid AlicuotaIvaId, string? Color = null,
     List<VentaLineaCommand>? Lineas = null, Guid? SucursalId = null, Guid DepositoId = default,
-    MonedaCaja MonedaEntrega = MonedaCaja.USD, decimal? CotizacionEntrega = null,
-    decimal? CotizacionVenta = null) : IRequest<VentaDto>;
+    MonedaCaja? MonedaEntrega = null, decimal? CotizacionEntrega = null,
+    decimal? CotizacionVenta = null, Guid? CuentaCajaEntregaId = null) : IRequest<VentaDto>;
 
 public record VentaDto(Guid Id, Guid SucursalId, Guid DepositoId, Guid ClienteId, string Cliente, Guid TipoCespedId, string TipoCesped,
     Guid AlicuotaIvaId, DateOnly FechaVenta, decimal CantidadM2, decimal? PrecioUnitario, decimal? PrecioTotal, decimal? MontoEntrega,
@@ -30,7 +30,7 @@ public record VentaDto(Guid Id, Guid SucursalId, Guid DepositoId, Guid ClienteId
     DateOnly? FechaEntregaEstimada, string? Observaciones, string? Color, List<VentaLineaDto> Lineas,
     MonedaCaja MonedaEntrega = MonedaCaja.USD, decimal? CotizacionEntrega = null,
     bool SeguimientoSaldo = false, decimal? CobradoUsd = null, decimal? SaldoUsd = null,
-    decimal? CotizacionVenta = null, bool MueveStock = true);
+    decimal? CotizacionVenta = null, bool MueveStock = true, Guid? CuentaCajaEntregaId = null);
 
 public sealed class RegistrarVentaValidator : AbstractValidator<RegistrarVentaCommand>
 {
@@ -95,6 +95,7 @@ public sealed class RegistrarVentaHandler(AppDbContext db, IHttpContextAccessor 
         if (!await SucursalDepositoService.CanUseDeposit(currentUser, db, request.DepositoId, ct))
             throw new VentaScopeException("El depósito seleccionado no pertenece a la sucursal activa.");
         request = request with { SucursalId = sucursalId };
+        request = await VentaService.ResolverCajaEntrega(db, sucursalId.Value, request, null, ct);
         request = await VentaService.NormalizeLines(db, request, ct);
         // Foto de la configuración del depósito al crear: define si esta venta mueve stock para siempre.
         var mueveStock = await SucursalConfigService.ControlaStock(db, request.DepositoId, ct);
@@ -146,6 +147,45 @@ public sealed class RegistrarVentaHandler(AppDbContext db, IHttpContextAccessor 
 
 internal static class VentaService
 {
+    /// <summary>
+    /// Caja de la entrega inicial. Sin caja en el request: se conserva la caja actual de la venta si coincide con la moneda
+    /// pedida; si no, la predeterminada de esa moneda. La moneda y la cotización quedan coherentes con la caja.
+    /// </summary>
+    public static async Task<RegistrarVentaCommand> ResolverCajaEntrega(AppDbContext db, Guid sucursalId,
+        RegistrarVentaCommand request, Guid? cajaActual, CancellationToken ct)
+    {
+        if (request.MontoEntrega <= 0)
+            return request with { CuentaCajaEntregaId = null, MonedaEntrega = request.MonedaEntrega ?? MonedaCaja.USD };
+        CuentaCaja cuenta;
+        var conservada = cajaActual.HasValue && (!request.CuentaCajaEntregaId.HasValue || request.CuentaCajaEntregaId == cajaActual)
+            ? await db.CuentasCaja.IgnoreQueryFilters().AsNoTracking()
+                .SingleOrDefaultAsync(x => x.Id == cajaActual!.Value && x.SucursalId == sucursalId, ct)
+            : null;
+        if (conservada is not null && (request.CuentaCajaEntregaId.HasValue || request.MonedaEntrega is null || request.MonedaEntrega == conservada.Moneda))
+        {
+            if (request.MonedaEntrega.HasValue && request.MonedaEntrega != conservada.Moneda)
+                throw Invalid(nameof(RegistrarVentaCommand.CuentaCajaEntregaId), CuentasCajaService.MonedaContradice(conservada.Moneda));
+            cuenta = conservada;
+        }
+        else
+        {
+            var resuelta = await CuentasCajaService.ResolverCaja(db, sucursalId, request.CuentaCajaEntregaId, request.MonedaEntrega, ct);
+            if (resuelta.Error is not null) throw Invalid(nameof(RegistrarVentaCommand.CuentaCajaEntregaId), resuelta.Error);
+            cuenta = resuelta.Cuenta!;
+            if (db.Entry(cuenta).State == EntityState.Added) await db.SaveChangesAsync(ct);
+        }
+        var currencyError = MonedaCajaService.Validate(cuenta.Moneda, request.CotizacionEntrega);
+        if (currencyError is not null) throw Invalid(nameof(RegistrarVentaCommand.CotizacionEntrega), currencyError);
+        return request with
+        {
+            CuentaCajaEntregaId = cuenta.Id, MonedaEntrega = cuenta.Moneda,
+            CotizacionEntrega = cuenta.Moneda == MonedaCaja.ARS ? request.CotizacionEntrega : null
+        };
+    }
+
+    private static ValidationException Invalid(string property, string message) =>
+        new([new FluentValidation.Results.ValidationFailure(property, message)]);
+
     internal static bool ShouldConsumeStock(EstadoVenta estado) => estado != EstadoVenta.Cancelada;
     internal static bool ShouldTrackBalance(FormaPago paymentMethod, decimal total, decimal delivery,
         decimal activeCharges, bool wasTracked, FormaPago previousPaymentMethod, decimal previousDelivery) =>
@@ -399,8 +439,9 @@ internal static class VentaService
         venta.DepositoId = r.DepositoId == Guid.Empty ? venta.DepositoId : r.DepositoId;
         venta.FechaVenta = r.FechaVenta; venta.CantidadM2 = r.CantidadM2; venta.PrecioUnitario = r.PrecioUnitario;
         venta.PrecioTotal = total; venta.MontoEntrega = r.MontoEntrega;
-        venta.MonedaEntrega = r.MonedaEntrega;
+        venta.MonedaEntrega = r.MonedaEntrega ?? MonedaCaja.USD;
         venta.CotizacionEntrega = r.CotizacionEntrega;
+        venta.CuentaCajaEntregaId = r.MontoEntrega > 0 ? r.CuentaCajaEntregaId : null;
         venta.CotizacionVenta = r.CotizacionVenta;
         venta.CostoCompraUnitario = r.CostoCompraUnitario; venta.CostoCompraTotal = costoCompra;
         venta.CostoEnvio = r.CostoEnvio; venta.OtrosCostos = r.OtrosCostos; venta.Iva = iva;
@@ -431,7 +472,8 @@ internal static class VentaService
         MonedaCobro = venta.MonedaEntrega,
         CotizacionAplicada = venta.CotizacionEntrega,
         ImporteMonedaCobro = MonedaCajaService.ImporteCobrado(venta.MontoEntrega, venta.MonedaEntrega, venta.CotizacionEntrega),
-        Concepto = $"Entrega inicial venta {venta.Id}", VentaId = venta.Id, SucursalId = venta.SucursalId
+        Concepto = $"Entrega inicial venta {venta.Id}", VentaId = venta.Id, SucursalId = venta.SucursalId,
+        CuentaCajaId = venta.CuentaCajaEntregaId ?? Guid.Empty // vacío: la caja predeterminada de la moneda
     };
 
     public static IReadOnlyList<MovimientoStock> CreateStockMovements(Venta venta,
@@ -462,7 +504,7 @@ internal static class VentaService
             v.MonedaEntrega, v.CotizacionEntrega, v.SeguimientoSaldo,
             verMontos ? v.MontoEntrega + activeCollected : null,
             verMontos && v.SeguimientoSaldo && v.FormaPago != FormaPago.Cuotas && v.Estado != EstadoVenta.Cancelada ? balance : null,
-            v.CotizacionVenta, v.MueveStock);
+            v.CotizacionVenta, v.MueveStock, v.CuentaCajaEntregaId);
     }
 }
 
@@ -603,6 +645,12 @@ public static class VentaEndpoints
 
         // La sucursal y el depósito no se cambian al editar: mover stock requiere un circuito específico.
         request = request with { SucursalId = venta.SucursalId, DepositoId = venta.DepositoId };
+        try { request = await VentaService.ResolverCajaEntrega(db, venta.SucursalId, request, venta.CuentaCajaEntregaId, ct); }
+        catch (ValidationException exception)
+        {
+            return Results.ValidationProblem(exception.Errors.GroupBy(x => x.PropertyName)
+                .ToDictionary(x => x.Key, x => x.Select(e => e.ErrorMessage).ToArray()));
+        }
         // Editar se rige por la foto guardada en la venta, no por la configuración actual del depósito.
         var mueveStock = venta.MueveStock;
         var usaImportaciones = mueveStock && await SucursalConfigService.UsaImportaciones(db, venta.DepositoId, ct);
@@ -709,6 +757,7 @@ public static class VentaEndpoints
                 .SetProperty(x => x.MontoEntrega, updated.MontoEntrega)
                 .SetProperty(x => x.MonedaEntrega, updated.MonedaEntrega)
                 .SetProperty(x => x.CotizacionEntrega, updated.CotizacionEntrega)
+                .SetProperty(x => x.CuentaCajaEntregaId, updated.CuentaCajaEntregaId)
                 .SetProperty(x => x.CotizacionVenta, updated.CotizacionVenta)
                 .SetProperty(x => x.SeguimientoSaldo, updated.SeguimientoSaldo)
                 .SetProperty(x => x.CostoCompraUnitario, updated.CostoCompraUnitario)
@@ -780,8 +829,9 @@ public static class VentaEndpoints
         venta.PrecioUnitario == request.PrecioUnitario &&
         venta.PrecioTotal == request.PrecioTotal &&
         venta.MontoEntrega == request.MontoEntrega &&
-        venta.MonedaEntrega == request.MonedaEntrega &&
+        venta.MonedaEntrega == (request.MonedaEntrega ?? MonedaCaja.USD) &&
         venta.CotizacionEntrega == (request.MonedaEntrega == MonedaCaja.ARS ? request.CotizacionEntrega : null) &&
+        (venta.MontoEntrega <= 0 || request.CuentaCajaEntregaId is null || venta.CuentaCajaEntregaId is null || venta.CuentaCajaEntregaId == request.CuentaCajaEntregaId) &&
         venta.CostoCompraUnitario == request.CostoCompraUnitario &&
         venta.CostoEnvio == request.CostoEnvio &&
         venta.OtrosCostos == request.OtrosCostos &&

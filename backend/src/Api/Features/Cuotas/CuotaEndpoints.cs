@@ -17,7 +17,7 @@ namespace Api.Features.Cuotas;
 
 // El operador ingresa Importe en USD; para ARS el servidor calcula los pesos con la cotización indicada.
 public record PagoRequest(decimal Importe, string MedioPago, DateOnly FechaPago,
-    MonedaCaja MonedaCobro = MonedaCaja.USD, decimal? Cotizacion = null);
+    MonedaCaja? MonedaCobro = null, decimal? Cotizacion = null, Guid? CuentaCajaId = null);
 public record ActualizarVencimientoRequest(DateOnly FechaVencimiento);
 
 public static class CuotaEndpoints
@@ -109,12 +109,23 @@ public static class CuotaEndpoints
         var medioPago = request.MedioPago?.Trim();
         if (string.IsNullOrWhiteSpace(medioPago) || medioPago.Length > 100)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["medioPago"] = ["Seleccioná un medio de pago válido."] });
-        var currencyError = MonedaCajaService.Validate(request.MonedaCobro, request.Cotizacion);
+        var cuotaBranch = await VisibleQuery(db.Cuotas.AsNoTracking(), user).Where(x => x.Id == id)
+            .Select(x => (Guid?)x.SucursalId).SingleOrDefaultAsync(ct);
+        if (cuotaBranch is null) return Results.NotFound();
+        var resuelta = await CuentasCajaService.ResolverCaja(db, cuotaBranch.Value, request.CuentaCajaId, request.MonedaCobro, ct);
+        if (resuelta.Error is not null)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["cuentaCajaId"] = [resuelta.Error] });
+        var moneda = resuelta.Cuenta!.Moneda;
+        var currencyError = MonedaCajaService.Validate(moneda, request.Cotizacion);
         if (currencyError is not null)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["cotizacion"] = [currencyError] });
+        if (db.Entry(resuelta.Cuenta).State == EntityState.Added) await db.SaveChangesAsync(ct);
+        var cuentaId = resuelta.Cuenta.Id;
         var strategy = db.Database.CreateExecutionStrategy();
+        var attempt = 0;
         return await strategy.ExecuteAsync(async () =>
         {
+            if (attempt++ > 0) db.ChangeTracker.Clear();
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var cuota = await VisibleQuery(db.Cuotas, user).SingleOrDefaultAsync(x => x.Id == id, ct);
             if (cuota is null) return (IResult)Results.NotFound();
@@ -142,9 +153,9 @@ public static class CuotaEndpoints
                 .MaxAsync(x => (int?)x.NumeroRecibo, ct) ?? 0;
             db.MovimientosCaja.Add(new MovimientoCaja { Tipo = TipoMovimiento.Ingreso, Fecha = DateTimeOffset.UtcNow,
                 Monto = request.Importe, Concepto = $"Pago cuota {cuota.Numero}", Usuario = UserName(user),
-                MonedaCobro = request.MonedaCobro,
-                ImporteMonedaCobro = MonedaCajaService.ImporteCobrado(request.Importe, request.MonedaCobro, request.Cotizacion),
-                CotizacionAplicada = request.MonedaCobro == MonedaCaja.ARS ? request.Cotizacion : null,
+                MonedaCobro = moneda, CuentaCajaId = cuentaId,
+                ImporteMonedaCobro = MonedaCajaService.ImporteCobrado(request.Importe, moneda, request.Cotizacion),
+                CotizacionAplicada = moneda == MonedaCaja.ARS ? request.Cotizacion : null,
                 CuotaId = cuota.Id, VentaId = cuota.VentaId, SucursalId = cuota.SucursalId,
                 NumeroRecibo = NextReceiptNumber(ultimoNumeroRecibo) });
             await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct);
@@ -177,17 +188,18 @@ public static class CuotaEndpoints
         var movements = await db.MovimientosCaja.Where(x => x.CuotaId == cuota.Id).ToListAsync(ct);
         var reversals = movements.Where(x => x.Tipo == TipoMovimiento.Retiro &&
             x.Concepto.StartsWith("Anulación cobro cuota"))
-            .GroupBy(x => new { x.MonedaCobro, x.CotizacionAplicada })
+            .GroupBy(x => new { x.CuentaCajaId, x.MonedaCobro, x.CotizacionAplicada })
             .ToDictionary(x => x.Key, x => new { Monto = x.Sum(y => y.Monto), Importe = x.Sum(y => y.ImporteMonedaCobro) });
+        // La reversa de cada cobro va a la misma caja del ingreso, descontando lo ya revertido en esa caja.
         foreach (var group in movements.Where(x => x.Tipo == TipoMovimiento.Ingreso)
-                     .GroupBy(x => new { x.MonedaCobro, x.CotizacionAplicada }))
+                     .GroupBy(x => new { x.CuentaCajaId, x.MonedaCobro, x.CotizacionAplicada }))
         {
             reversals.TryGetValue(group.Key, out var reversed);
             var monto = group.Sum(x => x.Monto) - (reversed?.Monto ?? 0);
             var importe = group.Sum(x => x.ImporteMonedaCobro) - (reversed?.Importe ?? 0);
             if (monto <= 0 || importe <= 0) continue;
             db.MovimientosCaja.Add(new MovimientoCaja { Tipo = TipoMovimiento.Retiro, Fecha = DateTimeOffset.UtcNow,
-                Monto = monto, ImporteMonedaCobro = importe, MonedaCobro = group.Key.MonedaCobro,
+                Monto = monto, ImporteMonedaCobro = importe, MonedaCobro = group.Key.MonedaCobro, CuentaCajaId = group.Key.CuentaCajaId,
                 CotizacionAplicada = group.Key.MonedaCobro == MonedaCaja.ARS ? group.Key.CotizacionAplicada : null,
                 Concepto = $"Anulación cobro cuota {cuota.Numero}", Usuario = UserName(user),
                 CuotaId = cuota.Id, VentaId = cuota.VentaId, SucursalId = cuota.SucursalId });
@@ -256,7 +268,10 @@ public static class CuotaEndpoints
                 CotizacionDolarBlueVenta: dolarBlue?.Venta,
                 MonedaCobro: movimiento.MonedaCobro,
                 ImporteMonedaCobro: movimiento.ImporteMonedaCobro,
-                CotizacionAplicada: movimiento.CotizacionAplicada));
+                CotizacionAplicada: movimiento.CotizacionAplicada,
+                Caja: sucursal.UsaCuentasCaja
+                    ? await db.CuentasCaja.IgnoreQueryFilters().Where(x => x.Id == movimiento.CuentaCajaId).Select(x => x.Nombre).SingleOrDefaultAsync(ct)
+                    : null));
     }
 
     private static async Task<IResult> GenerarRecibo(
@@ -309,7 +324,8 @@ internal sealed record ReciboCuotaDto(int Numero, int? TotalCuotas, string Produ
 
 internal sealed record ReciboPagoDto(
     decimal Importe, string MedioPago, string ImporteEnLetras, decimal? CotizacionDolarBlueVenta,
-    MonedaCaja MonedaCobro = MonedaCaja.USD, decimal ImporteMonedaCobro = 0, decimal? CotizacionAplicada = null);
+    MonedaCaja MonedaCobro = MonedaCaja.USD, decimal ImporteMonedaCobro = 0, decimal? CotizacionAplicada = null,
+    string? Caja = null);
 
 internal static class ReciboDataFactory
 {
@@ -478,6 +494,10 @@ internal static class CuotaReciboPdf
                     : Cotizacion(d.Pago.CotizacionDolarBlueVenta);
                 main.Item().BorderBottom(1).BorderColor(Colors.Grey.Lighten1)
                     .Padding(5).Text(exchangeText).FontSize(8);
+
+                if (!string.IsNullOrWhiteSpace(d.Pago.Caja))
+                    main.Item().BorderBottom(1).BorderColor(Colors.Grey.Lighten1)
+                        .Padding(5).Text($"Caja: {d.Pago.Caja}").FontSize(8);
 
                 if (d.SaldoRestante.HasValue)
                     main.Item().BorderBottom(1).BorderColor(Colors.Grey.Lighten1)

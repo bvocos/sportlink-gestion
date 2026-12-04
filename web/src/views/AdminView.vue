@@ -20,6 +20,7 @@ import { TABLE_ROWS, TABLE_ROWS_OPTIONS } from '@/shared/tablePagination'
 import { auth } from '@/auth'
 import { branchContext } from '@/branchContext'
 import { avisoConversion, controlaStock, puedeDesmarcarControl } from '@/depositoStock'
+import CajasSucursalCard from '@/shared/components/CajasSucursalCard.vue'
 
 const items = ref<any[]>([])
 const showForm = ref(false)
@@ -320,6 +321,7 @@ onMounted(load)
         </div>
       </div>
     </article>
+    <CajasSucursalCard v-if="auth.state.user?.rol === 'Administrador'" />
     <div class="page-toolbar flex justify-content-between align-items-center flex-wrap gap-2">
       <p class="page-desc text-color-secondary m-0">
         {{ showForm

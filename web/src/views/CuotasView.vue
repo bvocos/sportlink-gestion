@@ -21,6 +21,7 @@ import { confirmAction, notify } from "@/shared/uiFeedback";
 import { isSearchFilterActive, searchQuery } from "@/shared/composables/useFilterTriggers";
 import { TABLE_ROWS, TABLE_ROWS_OPTIONS } from "@/shared/tablePagination";
 import { importeEnPesos, validarCotizacion, type MonedaCaja } from "@/monedaCaja";
+import { cajaPorDefecto, medioPagoPorCaja, opcionesCaja, useCuentasCaja } from "@/cuentasCaja";
 
 // ── Tipos ───────────────────────────────────────────────────────────────────────
 interface ComprobanteEmpresa {
@@ -34,7 +35,7 @@ interface ComprobanteData {
   empresa: ComprobanteEmpresa;
   cliente: { nombreCompleto: string; domicilio: string; localidad: string; telefono: string; categoriaFiscal: string; cuit: string };
   cuota: { numero: number; totalCuotas: number | null; producto: string };
-  pago: { importe: number; medioPago: string; importeEnLetras: string; cotizacionDolarBlueVenta: number | null; monedaCobro: MonedaCaja; importeMonedaCobro: number; cotizacionAplicada: number | null };
+  pago: { importe: number; medioPago: string; importeEnLetras: string; cotizacionDolarBlueVenta: number | null; monedaCobro: MonedaCaja; importeMonedaCobro: number; cotizacionAplicada: number | null; caja?: string | null };
 }
 
 const pendientes = ref<any[]>([]),
@@ -67,7 +68,11 @@ const payment = ref({
   fechaPago: isoDate(),
   monedaCobro: "USD" as MonedaCaja,
   cotizacion: null as number | null,
+  cuentaCajaId: null as string | null,
 });
+// Con varias cajas, la caja reemplaza a "Cobrado en" y define la moneda del cobro.
+const { usaCuentasCaja, cuentas: cuentasCaja, cargar: cargarCuentas, buscar: buscarCaja } = useCuentasCaja();
+const opcionesCajaPago = computed(() => opcionesCaja(cuentasCaja.value));
 const blueVenta = ref<number | null>(null);
 const paymentSaving = ref(false);
 const currencyOptions = [{ label: "Dólares", value: "USD" }, { label: "Pesos", value: "ARS" }];
@@ -124,13 +129,15 @@ async function loadPendingSummary() {
 
 function openPayment(c: any) {
   selected.value = c;
+  const caja = usaCuentasCaja.value ? buscarCaja(cajaPorDefecto(cuentasCaja.value)) : null;
   payment.value = {
     importe: c.importePactado - c.importePagado,
-    medioPago: "Transferencia",
+    medioPago: caja ? medioPagoPorCaja(caja) : "Transferencia",
     otroMedio: "",
     fechaPago: isoDate(),
-    monedaCobro: "USD",
+    monedaCobro: caja?.moneda ?? "USD",
     cotizacion: null,
+    cuentaCajaId: caja?.id ?? null,
   };
   paymentError.value = "";
 }
@@ -214,6 +221,7 @@ async function pay() {
       fechaPago: payment.value.fechaPago,
       monedaCobro: payment.value.monedaCobro,
       cotizacion: payment.value.monedaCobro === 'ARS' ? payment.value.cotizacion : null,
+      ...(usaCuentasCaja.value ? { cuentaCajaId: payment.value.cuentaCajaId } : {}),
     });
     const cuotaId = selected.value.id;
     selected.value = null;
@@ -394,8 +402,15 @@ function exportCsv() {
 }
 
 onMounted(async () => {
-  await load();
+  await Promise.all([load(), cargarCuentas()]);
   try { blueVenta.value = (await http.get('/cotizaciones/dolares')).data?.blue?.venta ?? null; } catch { blueVenta.value = null; }
+});
+watch(() => payment.value.cuentaCajaId, (id, previous) => {
+  const caja = buscarCaja(id);
+  if (!caja || !previous) return;
+  // Cambio de caja: la moneda la define la caja y el medio de pago se precarga (editable).
+  payment.value.monedaCobro = caja.moneda;
+  payment.value.medioPago = medioPagoPorCaja(caja);
 });
 watch(() => payment.value.monedaCobro, moneda => {
   if (moneda === 'USD') payment.value.cotizacion = null;
@@ -496,6 +511,7 @@ onBeforeUnmount(() => { if (resumenTimer) clearTimeout(resumenTimer); releaseCom
             <template v-if="comprobante.pago.monedaCobro === 'ARS'">Cobrado en pesos: ARS {{ comprobante.pago.importeMonedaCobro.toLocaleString('es-AR', { minimumFractionDigits: 2 }) }} (cotización {{ comprobante.pago.cotizacionAplicada?.toLocaleString('es-AR') }})</template>
             <template v-else>{{ textoCotizacion(comprobante.pago.cotizacionDolarBlueVenta) }}</template>
           </div>
+          <div v-if="comprobante.pago.caja" class="rec-exchange">Caja: {{ comprobante.pago.caja }}</div>
           <div v-for="n in 3" :key="n" class="rec-empty-row"></div>
           <div class="rec-total-row">
             <div class="rec-total-spacer"></div>
@@ -697,7 +713,11 @@ onBeforeUnmount(() => { if (resumenTimer) clearTimeout(resumenTimer); releaseCom
                 : `Las ${selected.cuotasRestantes} cuotas pendientes se recalculan a ${money(nuevoValorCuotas)} c/u.` }}
             </small>
           </div>
-          <div class="field col-12 md:col-6">
+          <div v-if="usaCuentasCaja" class="field col-12 md:col-6">
+            <label for="cajaPago">Caja</label>
+            <Select input-id="cajaPago" v-model="payment.cuentaCajaId" :options="opcionesCajaPago" option-label="etiqueta" option-value="id" />
+          </div>
+          <div v-else class="field col-12 md:col-6">
             <label>Cobrado en</label>
             <Select v-model="payment.monedaCobro" :options="currencyOptions" option-label="label" option-value="value" />
           </div>
