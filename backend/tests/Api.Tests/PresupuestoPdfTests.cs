@@ -176,7 +176,7 @@ public sealed class PresupuestoTextosSucursalTests
         Assert.Equal(PresupuestoPdf.DefaultGarantiaText, PresupuestoPdf.GarantiaText(sf));
         Assert.Equal(GarantiaBa, PresupuestoPdf.GarantiaText(ba));
         var pdfSf = Generate(sf, "SPORTLINK_PDF_SAMPLE_SF"); var pdfBa = Generate(ba, "SPORTLINK_PDF_SAMPLE_BA");
-        Assert.NotEqual(pdfSf.Length, 0); Assert.NotEqual(pdfBa.Length, 0);
+        Assert.NotEmpty(pdfSf); Assert.NotEmpty(pdfBa);
     }
 
     [Theory]

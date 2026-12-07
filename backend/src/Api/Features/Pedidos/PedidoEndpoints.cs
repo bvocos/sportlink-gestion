@@ -171,10 +171,10 @@ public static class PedidoEndpoints
     private static IQueryable<Pedido> Visibles(AppDbContext db, ClaimsPrincipal user) => db.Pedidos.WhereVisibleParaUsuario(user);
 
     // ── Consultas ──────────────────────────────────────────────────────────────
-    private static async Task<IResult> List(string? buscar, EstadoPedido? estado, int page, int pageSize, ClaimsPrincipal user,
+    private static async Task<IResult> List(string? buscar, EstadoPedido? estado, int? page, int? pageSize, ClaimsPrincipal user,
         AppDbContext db, CancellationToken ct)
     {
-        page = Math.Max(1, page); pageSize = Math.Clamp(pageSize == 0 ? 20 : pageSize, 1, 100);
+        var pagina = Math.Max(1, page ?? 1); var tamano = Math.Clamp(pageSize is null or 0 ? 20 : pageSize.Value, 1, 100);
         var query = Visibles(db, user).AsNoTracking();
         if (estado.HasValue) query = query.Where(x => x.Estado == estado.Value);
         if (!string.IsNullOrWhiteSpace(buscar))
@@ -187,7 +187,7 @@ public static class PedidoEndpoints
                 x.Lineas.Any(l => (l.Nota != null && EF.Functions.ILike(l.Nota, like)) || EF.Functions.ILike(l.TipoCesped.Nombre, like)));
         }
         var total = await query.CountAsync(ct);
-        var items = await query.OrderByDescending(x => x.Numero).Skip((page - 1) * pageSize).Take(pageSize)
+        var items = await query.OrderByDescending(x => x.Numero).Skip((pagina - 1) * tamano).Take(tamano)
             .Select(x => new
             {
                 x.Id, x.Numero, x.Fecha, x.Proveedor, estado = x.Estado.ToString(), x.FechaEnvio, x.FechaRecepcion,
@@ -195,7 +195,7 @@ public static class PedidoEndpoints
                 totalRecibidoM2 = x.Lineas.Sum(l => l.CantidadRecibidaM2),
                 cantidadLineas = x.Lineas.Count(l => l.CantidadPedidaM2 > 0)
             }).ToListAsync(ct);
-        return Results.Ok(new { items, total, page, pageSize, totalPages = (int)Math.Ceiling(total / (double)pageSize) });
+        return Results.Ok(new { items, total, page = pagina, pageSize = tamano, totalPages = (int)Math.Ceiling(total / (double)tamano) });
     }
 
     private static async Task<IResult> Detail(Guid id, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
