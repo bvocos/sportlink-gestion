@@ -622,9 +622,9 @@ public static class VentaEndpoints
         group.MapGet("/filtros", Filters).RequirePermiso("ventas", "ver");
         group.MapPut("/{id:guid}", Update).RequirePermiso("ventas", "editar");
         group.MapDelete("/{id:guid}", Delete).RequirePermiso("ventas", "eliminar");
-        group.MapPost("/{id:guid}/entregar", (Guid id, ClaimsPrincipal user, AppDbContext db, CancellationToken ct) => ChangeStatus(id, EstadoVenta.Entregada, user, db, ct)).RequirePermiso("ventas", "editar");
-        group.MapPost("/{id:guid}/confirmar", ResetDelivery).RequirePermiso("ventas", "editar");
-        group.MapPost("/{id:guid}/cancelar", (Guid id, ClaimsPrincipal user, AppDbContext db, CancellationToken ct) => ChangeStatus(id, EstadoVenta.Cancelada, user, db, ct)).RequirePermiso("ventas", "editar");
+        group.MapPost("/{id:guid}/entregar", (Guid id, ClaimsPrincipal user, AppDbContext db, CancellationToken ct) => ChangeStatus(id, EstadoVenta.Entregada, user, db, ct)).RequirePermiso("ventas", "entregar");
+        group.MapPost("/{id:guid}/confirmar", ResetDelivery).RequirePermiso("ventas", "entregar");
+        group.MapPost("/{id:guid}/cancelar", (Guid id, ClaimsPrincipal user, AppDbContext db, CancellationToken ct) => ChangeStatus(id, EstadoVenta.Cancelada, user, db, ct)).RequirePermiso("ventas", "cancelar");
         app.MapGet("/api/ventas/proximas-entregas", UpcomingDeliveries).WithTags("Ventas").RequirePermiso("entregas", "ver");
     }
 

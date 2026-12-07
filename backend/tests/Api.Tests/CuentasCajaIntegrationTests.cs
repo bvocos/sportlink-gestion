@@ -334,7 +334,7 @@ public sealed class CuentasCajaIntegrationTests
         await WithDatabase("SportlinkCajasTransferBanco", async factory =>
         {
             await SeedUser(factory);
-            await SeedUser(factory, "consulta", cajaCrear: false);
+            await SeedUser(factory, "consulta", cajaCrear: false, cajaTransferir: false);
             using var admin = await LoginAdmin(factory, Sf);
             var c = await SetupCajas(admin);
             await Ingreso(admin, c.EfectivoUsd, 1000m);
@@ -419,7 +419,7 @@ public sealed class CuentasCajaIntegrationTests
         finally { NpgsqlConnection.ClearAllPools(); await DropDatabase(master, name); }
     }
 
-    private static async Task SeedUser(BranchApiFactory factory, string nombreUsuario = "cajero", bool cajaCrear = true)
+    private static async Task SeedUser(BranchApiFactory factory, string nombreUsuario = "cajero", bool cajaCrear = true, bool cajaTransferir = true)
     {
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -427,6 +427,7 @@ public sealed class CuentasCajaIntegrationTests
         (await db.Usuarios.SingleAsync(x => x.NombreUsuario == "admin")).DebeCambiarPassword = false;
         var permisos = PermisosMatriz.Todos();
         permisos.Modulos["caja"]["crear"] = cajaCrear;
+        permisos.Modulos["caja"]["transferir"] = cajaTransferir;
         var usuario = new Usuario
         {
             Nombre = nombreUsuario, NombreUsuario = nombreUsuario, Rol = "Usuario", Activo = true, DebeCambiarPassword = false,

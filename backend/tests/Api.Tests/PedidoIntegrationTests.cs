@@ -432,12 +432,12 @@ public sealed class PedidoIntegrationTests
     }
 
     [Fact]
-    public async Task Permisos_RecibirExigeCrearStock_YEliminarExigeEliminar()
+    public async Task Permisos_SoloVerPedidos_NoCreaEditaRecibeNiElimina()
     {
         await WithDatabase("SportlinkPedidosPermisos", async factory =>
         {
             var e = await Seed(factory);
-            await SeedUsuario(factory, "solo-ver", ("ver", true), ("crear", false), ("editar", false), ("eliminar", false));
+            await SeedUsuario(factory, "solo-ver", ("ver", true), ("crear", false), ("editar", false), ("recibir", false), ("cancelar", false), ("eliminar", false));
             using var admin = await LoginAdmin(factory, Ba);
             var id = await PedidoEnviado(admin, e);
             using var lector = await LoginUser(factory, "solo-ver", "Test123!");
@@ -446,6 +446,7 @@ public sealed class PedidoIntegrationTests
             Assert.Equal(HttpStatusCode.Forbidden, (await lector.PostAsJsonAsync("/api/pedidos", Pedido(null))).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await lector.PostAsync($"/api/pedidos/{id}/reabrir", null)).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await lector.PostAsJsonAsync($"/api/pedidos/{id}/recepcion", Recepcion(DepositoBa, Recibe(e.SinColores, null, 1)))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await lector.PostAsJsonAsync($"/api/pedidos/{id}/cancelar", new { })).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await lector.DeleteAsync($"/api/pedidos/{id}")).StatusCode);
         });
     }
@@ -521,13 +522,13 @@ public sealed class PedidoIntegrationTests
         return new(conColores.Id, sinColores.Id, conLotes.Id, sinControl.Id, secundario.Id, sf.Id);
     }
 
-    private static async Task SeedUsuario(BranchApiFactory factory, string nombre, params (string Accion, bool Valor)[] stock)
+    private static async Task SeedUsuario(BranchApiFactory factory, string nombre, params (string Accion, bool Valor)[] pedidos)
     {
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<Usuario>>();
         var permisos = PermisosMatriz.Todos();
-        foreach (var (accion, valor) in stock) permisos.Modulos["stock"][accion] = valor;
+        foreach (var (accion, valor) in pedidos) permisos.Modulos["pedidos"][accion] = valor;
         var usuario = new Usuario
         {
             Nombre = nombre, NombreUsuario = nombre, Rol = "Usuario", Activo = true, DebeCambiarPassword = false,

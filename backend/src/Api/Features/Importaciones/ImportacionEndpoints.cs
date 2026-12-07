@@ -21,17 +21,17 @@ public static class ImportacionEndpoints
     {
         var group = app.MapGroup("/api/importaciones").WithTags("Importaciones");
         group.AddEndpointFilter(RequireImportacionesActivas);
-        group.MapGet("/", List).RequirePermiso("stock", "ver");
-        group.MapGet("/saldos", Saldos).RequirePermiso("stock", "ver");
+        group.MapGet("/", List).RequirePermiso("importaciones", "ver");
+        group.MapGet("/saldos", Saldos).RequirePermiso("importaciones", "ver");
         app.MapGet("/api/ventas/importaciones/saldos", Saldos).WithTags("Importaciones")
             .AddEndpointFilter(RequireImportacionesActivas)
             .RequirePermiso("ventas", "crear");
-        group.MapGet("/{id:guid}", Detail).RequirePermiso("stock", "ver");
-        group.MapGet("/{id:guid}/ventas", Sales).RequirePermiso("stock", "ver");
-        group.MapPost("/", Create).RequirePermiso("stock", "crear");
-        group.MapPost("/recepcion", Receive).RequirePermiso("stock", "crear");
-        group.MapPut("/{id:guid}", Update).RequirePermiso("stock", "editar");
-        group.MapDelete("/{id:guid}", Delete).RequirePermiso("stock", "eliminar");
+        group.MapGet("/{id:guid}", Detail).RequirePermiso("importaciones", "ver");
+        group.MapGet("/{id:guid}/ventas", Sales).RequirePermiso("importaciones", "ver");
+        group.MapPost("/", Create).RequirePermiso("importaciones", "crear");
+        group.MapPost("/recepcion", Receive).RequirePermiso("importaciones", "crear");
+        group.MapPut("/{id:guid}", Update).RequirePermiso("importaciones", "editar");
+        group.MapDelete("/{id:guid}", Delete).RequirePermiso("importaciones", "eliminar");
     }
 
     private static async ValueTask<object?> RequireImportacionesActivas(EndpointFilterInvocationContext context,

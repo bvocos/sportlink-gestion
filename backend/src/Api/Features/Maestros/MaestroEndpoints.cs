@@ -22,7 +22,7 @@ public static class MaestroEndpoints
         types.MapGet("/depositos", ListVisibleDeposits).RequirePermiso("administracion", "ver");
         types.MapPost("/", CreateType).RequirePermiso("administracion", "crear");
         types.MapPut("/{id:guid}", UpdateType).RequirePermiso("administracion", "editar");
-        types.MapDelete("/{id:guid}", DeleteType).RequirePermiso("administracion", "editar");
+        types.MapDelete("/{id:guid}", DeleteType).RequirePermiso("administracion", "eliminar");
     }
 
     private static string[] Colors(TipoCesped type) => JsonSerializer.Deserialize<string[]>(type.ColoresJson) ?? [];

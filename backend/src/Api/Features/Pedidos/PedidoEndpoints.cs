@@ -38,17 +38,16 @@ public static class PedidoEndpoints
     {
         var g = app.MapGroup("/api/pedidos").WithTags("Pedidos");
         g.AddEndpointFilter(RequirePedidosActivos);
-        g.MapGet("/", List).RequirePermiso("stock", "ver");
-        g.MapGet("/{id:guid}", Detail).RequirePermiso("stock", "ver");
-        g.MapGet("/{id:guid}/pdf", Pdf).RequirePermiso("stock", "ver");
-        g.MapPost("/", Create).RequirePermiso("stock", "crear");
-        g.MapPut("/{id:guid}", Update).RequirePermiso("stock", "editar");
-        g.MapPost("/{id:guid}/enviar", Enviar).RequirePermiso("stock", "editar");
-        g.MapPost("/{id:guid}/reabrir", Reabrir).RequirePermiso("stock", "editar");
-        g.MapPost("/{id:guid}/cancelar", Cancelar).RequirePermiso("stock", "editar");
-        g.MapDelete("/{id:guid}", Delete).RequirePermiso("stock", "eliminar");
-        // Recibir es un ingreso de stock: exige el mismo permiso que el ingreso manual.
-        g.MapPost("/{id:guid}/recepcion", Recibir).RequirePermiso("stock", "crear");
+        g.MapGet("/", List).RequirePermiso("pedidos", "ver");
+        g.MapGet("/{id:guid}", Detail).RequirePermiso("pedidos", "ver");
+        g.MapGet("/{id:guid}/pdf", Pdf).RequirePermiso("pedidos", "ver");
+        g.MapPost("/", Create).RequirePermiso("pedidos", "crear");
+        g.MapPut("/{id:guid}", Update).RequirePermiso("pedidos", "editar");
+        g.MapPost("/{id:guid}/enviar", Enviar).RequirePermiso("pedidos", "editar");
+        g.MapPost("/{id:guid}/reabrir", Reabrir).RequirePermiso("pedidos", "editar");
+        g.MapPost("/{id:guid}/cancelar", Cancelar).RequirePermiso("pedidos", "cancelar");
+        g.MapDelete("/{id:guid}", Delete).RequirePermiso("pedidos", "eliminar");
+        g.MapPost("/{id:guid}/recepcion", Recibir).RequirePermiso("pedidos", "recibir");
     }
 
     private static async ValueTask<object?> RequirePedidosActivos(EndpointFilterInvocationContext context, EndpointFilterDelegate next)

@@ -36,7 +36,7 @@ public static class CajaEndpoints
         group.MapGet("/", Get).RequirePermiso("caja", "ver");
         group.MapPost("/movimientos", RegistrarMovimiento).RequirePermiso("caja", "crear");
         group.MapPut("/movimientos/{id:guid}/observacion", ActualizarObservacion).RequirePermiso("caja", "editar");
-        group.MapPost("/transferencias", Transferir).RequirePermiso("caja", "crear");
+        group.MapPost("/transferencias", Transferir).RequirePermiso("caja", "transferir");
         // Cajas activas para elegir al cobrar (ventas, cuotas): cualquier usuario con sucursal activa.
         group.MapGet("/cuentas/disponibles", Disponibles).RequireAuthorization();
         group.MapGet("/cuentas", ListCuentas).RequireAuthorization("Administrador");
