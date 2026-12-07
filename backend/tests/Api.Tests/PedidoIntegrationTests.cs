@@ -183,8 +183,6 @@ public sealed class PedidoIntegrationTests
             Assert.Contains("Seleccioná un color", (await Errores(Pedido(null, Linea(e.ConColores, "Rojo", 10, null)))).GetProperty("lineas[0].color")[0].GetString());
             Assert.Contains("Seleccioná un color", (await Errores(Pedido(null, Linea(e.ConColores, null, 10, null)))).GetProperty("lineas[0].color")[0].GetString());
             Assert.Contains("no tiene colores", (await Errores(Pedido(null, Linea(e.SinColores, "Verde", 10, null)))).GetProperty("lineas[0].color")[0].GetString());
-            Assert.Contains("ya está en la línea 1", (await Errores(Pedido(null, Linea(e.ConColores, "Verde", 10, null), Linea(e.ConColores, "VERDE", 5, null))))
-                .GetProperty("lineas[1].tipoCespedId")[0].GetString());
             Assert.True((await Errores(Pedido(null, Linea(e.SinColores, null, 0, null)))).TryGetProperty("lineas[0].cantidadM2", out _));
             Assert.True((await Errores(Pedido(null, Linea(e.SinColores, null, -3, null)))).TryGetProperty("lineas[0].cantidadM2", out _));
             Assert.Contains("2 decimales", (await Errores(Pedido(null, Linea(e.SinColores, null, 1.234m, null)))).GetProperty("lineas[0].cantidadM2")[0].GetString());
@@ -201,7 +199,32 @@ public sealed class PedidoIntegrationTests
 
     // ── Recepción ──────────────────────────────────────────────────────────────
     [Fact]
-    public async Task Recepcion_IngresaStockPorVarianteConPedidoId_YRegistraFaltantesYSobrantes()
+    public async Task LineasRepetidas_DelMismoProductoYColor_SeAceptanAlCrearYEditar()
+    {
+        await WithDatabase("SportlinkPedidosRepetidas", async factory =>
+        {
+            var e = await Seed(factory);
+            using var admin = await LoginAdmin(factory, Ba);
+            var id = (await Crear(admin, Pedido(null,
+                Linea(e.ConColores, "Verde", 100, "para Sky Curt"), Linea(e.ConColores, "VERDE", 50, "para Pérez")))).GetProperty("id").GetGuid();
+            var lineas = (await Detalle(admin, id)).GetProperty("lineas").EnumerateArray().ToList();
+            Assert.Equal([0, 1], lineas.Select(x => x.GetProperty("orden").GetInt32()));
+            Assert.Equal(["para Sky Curt", "para Pérez"], lineas.Select(x => x.GetProperty("nota").GetString()));
+            Assert.All(lineas, x => Assert.Equal("Verde", x.GetProperty("color").GetString()));
+            Assert.Equal(2, lineas.Select(x => x.GetProperty("id").GetGuid()).Distinct().Count());
+
+            // La edición también permite repetidos y respeta el orden enviado.
+            Assert.Equal(HttpStatusCode.NoContent, (await admin.PutAsJsonAsync($"/api/pedidos/{id}", Pedido(null,
+                Linea(e.SinColores, null, 10, "A"), Linea(e.ConColores, "Verde", 5, "B"), Linea(e.SinColores, null, 20, "C")))).StatusCode);
+            lineas = (await Detalle(admin, id)).GetProperty("lineas").EnumerateArray().ToList();
+            Assert.Equal(["A", "B", "C"], lineas.Select(x => x.GetProperty("nota").GetString()));
+            Assert.Equal([10m, 5m, 20m], lineas.Select(x => x.GetProperty("cantidadPedidaM2").GetDecimal()));
+            Assert.Equal(HttpStatusCode.OK, (await admin.PostAsync($"/api/pedidos/{id}/enviar", null)).StatusCode);
+        });
+    }
+
+    [Fact]
+    public async Task Recepcion_PorLinea_ConLineasRepetidas_CadaUnaConSuCantidadYSuNota()
     {
         await WithDatabase("SportlinkPedidosRecepcion", async factory =>
         {
@@ -209,61 +232,59 @@ public sealed class PedidoIntegrationTests
             using var admin = await LoginAdmin(factory, Ba);
             var id = (await Crear(admin, Pedido(null,
                 Linea(e.ConColores, "Verde", 100, "para Sky Curt"),
-                Linea(e.ConColores, "Azul", 50, null),
+                Linea(e.ConColores, "Verde", 50, "para Pérez"),
+                Linea(e.ConColores, "Azul", 40, null),
                 Linea(e.SinColores, null, 30, null)))).GetProperty("id").GetGuid();
             Assert.Equal(HttpStatusCode.OK, (await admin.PostAsync($"/api/pedidos/{id}/enviar", null)).StatusCode);
+            var ids = await IdsDeLineas(admin, id);
 
-            // Verde llega de más (en dos renglones que se suman), Azul no llega (0 se ignora),
-            // el producto sin colores llega de menos y aparece un color que no estaba pedido.
+            // Sky Curt llega de menos, Pérez completo, Azul en 0, el producto sin colores no viene en el body
+            // y llega Verde de más en una fila sin id (no se fusiona con las líneas pedidas) y un color no pedido.
             var respuesta = await admin.PostAsJsonAsync($"/api/pedidos/{id}/recepcion", Recepcion(DepositoBa,
-                Recibe(e.ConColores, "verde", 80), Recibe(e.ConColores, "Verde", 30), Recibe(e.ConColores, "Azul", 0),
-                Recibe(e.SinColores, null, 25), Recibe(e.ConColores, "Negro", 12.5m)));
-            Assert.Equal(HttpStatusCode.OK, respuesta.StatusCode);
+                Recibe(e.ConColores, "verde", 80, ids[0]), Recibe(e.ConColores, "Verde", 50, ids[1]), Recibe(e.ConColores, "Azul", 0, ids[2]),
+                Recibe(e.ConColores, "Verde", 7), Recibe(e.ConColores, "Negro", 12.5m)));
+            Assert.True(respuesta.StatusCode == HttpStatusCode.OK, await respuesta.Content.ReadAsStringAsync());
             var r = await respuesta.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal(1, r.GetProperty("numero").GetInt32());
-            Assert.Equal(147.5m, r.GetProperty("totalM2").GetDecimal());
-            Assert.Equal(3, r.GetProperty("lineasIngresadas").GetInt32());
-            var diferencias = r.GetProperty("diferencias").EnumerateArray()
-                .ToDictionary(x => $"{x.GetProperty("producto").GetString()}|{x.GetProperty("color").GetString()}", x => x.GetProperty("diferenciaM2").GetDecimal());
-            Assert.Equal(10m, diferencias["Con colores|Verde"]);
-            Assert.Equal(-50m, diferencias["Con colores|Azul"]);
-            Assert.Equal(-5m, diferencias["Sin colores|"]);
-            Assert.Equal(12.5m, diferencias["Con colores|Negro"]);
+            Assert.Equal(149.5m, r.GetProperty("totalM2").GetDecimal());
+            Assert.Equal(4, r.GetProperty("lineasIngresadas").GetInt32());
+            var diferencias = r.GetProperty("diferencias").EnumerateArray().ToList();
+            Assert.Equal([-20m, -40m, -30m, 7m, 12.5m], diferencias.Select(x => x.GetProperty("diferenciaM2").GetDecimal()));
+            Assert.Equal(ids[0], diferencias[0].GetProperty("lineaId").GetGuid());
+            Assert.Equal("para Sky Curt", diferencias[0].GetProperty("nota").GetString());
+            Assert.DoesNotContain(diferencias, x => x.GetProperty("lineaId").GetGuid() == ids[1]);
 
             var detalle = await Detalle(admin, id);
             Assert.Equal("Recibido", detalle.GetProperty("estado").GetString());
             Assert.Equal(DepositoBa, detalle.GetProperty("depositoRecepcionId").GetGuid());
-            Assert.NotEqual(JsonValueKind.Null, detalle.GetProperty("fechaRecepcion").ValueKind);
-            var lineas = detalle.GetProperty("lineas").EnumerateArray().ToDictionary(x => x.GetProperty("color").GetString() ?? "", x => x);
-            Assert.Equal(110m, lineas["Verde"].GetProperty("cantidadRecibidaM2").GetDecimal());
-            Assert.Equal(0m, lineas["Azul"].GetProperty("cantidadRecibidaM2").GetDecimal());
-            Assert.Equal(25m, lineas[""].GetProperty("cantidadRecibidaM2").GetDecimal());
-            Assert.Equal(0m, lineas["Negro"].GetProperty("cantidadPedidaM2").GetDecimal());
-            Assert.Equal(12.5m, lineas["Negro"].GetProperty("diferenciaM2").GetDecimal());
+            var lineas = detalle.GetProperty("lineas").EnumerateArray().ToList();
+            Assert.Equal(6, lineas.Count);
+            Assert.Equal([80m, 50m, 0m, 0m, 7m, 12.5m], lineas.Select(x => x.GetProperty("cantidadRecibidaM2").GetDecimal()));
+            Assert.Equal([100m, 50m, 40m, 30m, 0m, 0m], lineas.Select(x => x.GetProperty("cantidadPedidaM2").GetDecimal()));
+            Assert.Equal([0, 1, 2, 3, 4, 5], lineas.Select(x => x.GetProperty("orden").GetInt32()));
+            Assert.Equal("para Pérez", lineas[1].GetProperty("nota").GetString());
 
-            // Movimientos: un ingreso por variante, sin importación, con PedidoId y la observación del pedido.
+            // Un ingreso por fila con cantidad, con PedidoId y la nota de la línea en la observación.
             await using (var scope = factory.Services.CreateAsyncScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                var movimientos = (await db.MovimientosStock.Where(x => x.PedidoId == id).ToListAsync()).OrderBy(x => x.Color).ToList();
-                Assert.Equal(3, movimientos.Count);
+                var movimientos = await db.MovimientosStock.Where(x => x.PedidoId == id).ToListAsync();
+                Assert.Equal(4, movimientos.Count);
                 Assert.All(movimientos, m =>
                 {
-                    Assert.Null(m.ImportacionId); Assert.Equal(DepositoBa, m.DepositoId);
-                    Assert.Equal(TipoMovimientoStock.Ingreso, m.Tipo); Assert.StartsWith("Recepción de pedido N° 1", m.Observaciones);
+                    Assert.Null(m.ImportacionId); Assert.Equal(DepositoBa, m.DepositoId); Assert.Equal(TipoMovimientoStock.Ingreso, m.Tipo);
                 });
-                Assert.Equal([null, "Negro", "Verde"], movimientos.Select(x => x.Color));
+                var observaciones = movimientos.Select(x => x.Observaciones).ToHashSet();
+                Assert.Contains("Recepción de pedido N° 1 · para Sky Curt: Control OK", observaciones);
+                Assert.Contains("Recepción de pedido N° 1 · para Pérez: Control OK", observaciones);
+                Assert.Equal(2, movimientos.Count(x => x.Observaciones == "Recepción de pedido N° 1: Control OK"));
+                Assert.Equal(137m, movimientos.Where(x => x.Color == "Verde").Sum(x => x.CantidadM2));
             }
 
-            // Stock por variante del depósito.
-            var stock = await admin.GetFromJsonAsync<JsonElement>("/api/stock");
-            var productos = stock.EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == DepositoBa).GetProperty("productos").EnumerateArray().ToList();
-            var variantes = productos.Single(x => x.GetProperty("tipoCespedId").GetGuid() == e.ConColores).GetProperty("variantes").EnumerateArray()
-                .ToDictionary(x => x.GetProperty("color").GetString()!, x => x.GetProperty("saldoM2").GetDecimal());
-            Assert.Equal(110m, variantes["Verde"]); Assert.Equal(12.5m, variantes["Negro"]); Assert.False(variantes.ContainsKey("Azul"));
-            Assert.Equal(25m, productos.Single(x => x.GetProperty("tipoCespedId").GetGuid() == e.SinColores).GetProperty("stockActualM2").GetDecimal());
+            // Stock por variante: Verde sube 80 + 50 + 7 (no 130 por línea).
+            var variantes = await VariantesBa(admin, e.ConColores);
+            Assert.Equal(137m, variantes["Verde"]); Assert.Equal(12.5m, variantes["Negro"]); Assert.False(variantes.ContainsKey("Azul"));
 
-            // Historial de stock con el número de pedido.
             var historial = await admin.GetFromJsonAsync<JsonElement>($"/api/stock/movimientos?depositoId={DepositoBa}&page=1&pageSize=50");
             Assert.All(historial.GetProperty("items").EnumerateArray(), x => Assert.Equal(1, x.GetProperty("pedidoNumero").GetInt32()));
 
@@ -272,8 +293,59 @@ public sealed class PedidoIntegrationTests
             await AssertConflict(admin.PostAsJsonAsync($"/api/pedidos/{id}/cancelar", new { }), "El pedido ya fue recibido.");
             await AssertConflict(admin.PostAsJsonAsync($"/api/pedidos/{id}/recepcion", Recepcion(DepositoBa, Recibe(e.SinColores, null, 1))), "El pedido ya fue recibido.");
             await using (var scope = factory.Services.CreateAsyncScope())
-                Assert.Equal(3, await scope.ServiceProvider.GetRequiredService<AppDbContext>().MovimientosStock.CountAsync(x => x.PedidoId == id));
+                Assert.Equal(4, await scope.ServiceProvider.GetRequiredService<AppDbContext>().MovimientosStock.CountAsync(x => x.PedidoId == id));
         });
+    }
+
+    [Fact]
+    public async Task Recepcion_IdsDeLineaInvalidos_400_YPedidoEditado_409_SinIngresarNada()
+    {
+        await WithDatabase("SportlinkPedidosRecepcionIds", async factory =>
+        {
+            var e = await Seed(factory);
+            using var admin = await LoginAdmin(factory, Ba);
+            var id = await PedidoEnviado(admin, e);
+            var otro = await PedidoEnviado(admin, e);
+            var ids = await IdsDeLineas(admin, id);
+            var idsOtro = await IdsDeLineas(admin, otro);
+            async Task<JsonElement> Errores(params object[] filas)
+            {
+                var r = await admin.PostAsJsonAsync($"/api/pedidos/{id}/recepcion", Recepcion(DepositoBa, filas));
+                Assert.True(r.StatusCode == HttpStatusCode.BadRequest, await r.Content.ReadAsStringAsync());
+                return (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("errors");
+            }
+            Assert.Contains("no pertenece", (await Errores(Recibe(e.ConColores, "Verde", 10, ids[0]), Recibe(e.ConColores, "Verde", 5, idsOtro[0])))
+                .GetProperty("lineas[1].pedidoLineaId")[0].GetString());
+            Assert.Contains("ya figura en la fila 1", (await Errores(Recibe(e.ConColores, "Verde", 10, ids[0]), Recibe(e.ConColores, "Verde", 5, ids[0])))
+                .GetProperty("lineas[1].pedidoLineaId")[0].GetString());
+            Assert.Contains("no coinciden", (await Errores(Recibe(e.ConColores, "Azul", 10, ids[0]))).GetProperty("lineas[0].pedidoLineaId")[0].GetString());
+            Assert.Contains("no coinciden", (await Errores(Recibe(e.SinColores, null, 10, ids[0]))).GetProperty("lineas[0].pedidoLineaId")[0].GetString());
+
+            // Pedido editado entre la carga de la recepción y la confirmación: las líneas cambiaron de id.
+            Assert.Equal(HttpStatusCode.NoContent, (await admin.PutAsJsonAsync($"/api/pedidos/{id}", Pedido(null,
+                Linea(e.ConColores, "Verde", 100, null), Linea(e.SinColores, null, 35, null)))).StatusCode);
+            await AssertConflict(admin.PostAsJsonAsync($"/api/pedidos/{id}/recepcion", Recepcion(DepositoBa,
+                Recibe(e.ConColores, "Verde", 100, ids[0]), Recibe(e.SinColores, null, 30, ids[1]))), PedidoEndpoints.PedidoCambio);
+
+            Assert.Equal("Enviado", (await Detalle(admin, id)).GetProperty("estado").GetString());
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(0, await db.MovimientosStock.CountAsync());
+            Assert.All(await db.PedidoLineas.IgnoreQueryFilters().ToListAsync(), l => Assert.Null(l.CantidadRecibidaM2));
+        });
+    }
+
+    [Fact]
+    public void ObservacionRecepcion_IncluyeLaNotaYSeTruncaA500()
+    {
+        Assert.Equal("Recepción de pedido N° 7", PedidoEndpoints.ObservacionRecepcion(7, null));
+        Assert.Equal("Recepción de pedido N° 7: Control OK", PedidoEndpoints.ObservacionRecepcion(7, " Control OK "));
+        Assert.Equal("Recepción de pedido N° 7 · para Pérez", PedidoEndpoints.ObservacionRecepcion(7, "  ", "para Pérez"));
+        Assert.Equal("Recepción de pedido N° 7 · para Pérez: Control OK", PedidoEndpoints.ObservacionRecepcion(7, "Control OK", " para Pérez "));
+        var larga = PedidoEndpoints.ObservacionRecepcion(7, new string('o', 500), new string('n', 200));
+        Assert.Equal(500, larga.Length);
+        Assert.StartsWith("Recepción de pedido N° 7 · nnn", larga);
+        Assert.EndsWith("…", larga);
     }
 
     [Fact]
@@ -329,20 +401,33 @@ public sealed class PedidoIntegrationTests
     }
 
     [Fact]
-    public async Task Pdf_DevuelvePdf()
+    public async Task Pdf_DevuelvePdf_ConResumenSoloSiHayVariantesRepetidas()
     {
         await WithDatabase("SportlinkPedidosPdf", async factory =>
         {
             var e = await Seed(factory);
             using var admin = await LoginAdmin(factory, Ba);
-            var id = (await Crear(admin, Pedido(null, Linea(e.ConColores, "Verde", 100, "para Sky Curt"), Linea(e.SinColores, null, 30.5m, null)))).GetProperty("id").GetGuid();
-            var pdf = await admin.GetAsync($"/api/pedidos/{id}/pdf");
-            Assert.Equal(HttpStatusCode.OK, pdf.StatusCode);
-            Assert.Equal("application/pdf", pdf.Content.Headers.ContentType!.MediaType);
-            var bytes = await pdf.Content.ReadAsByteArrayAsync();
-            Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
-            var output = Environment.GetEnvironmentVariable("SPORTLINK_PEDIDO_PDF_SAMPLE");
-            if (!string.IsNullOrWhiteSpace(output)) await File.WriteAllBytesAsync(output, bytes);
+            var sinRepetidas = (await Crear(admin, Pedido(null, Linea(e.ConColores, "Verde", 100, "para Sky Curt"), Linea(e.SinColores, null, 30.5m, null)))).GetProperty("id").GetGuid();
+            var conRepetidas = (await Crear(admin, Pedido(null, Linea(e.ConColores, "Verde", 100, "para Sky Curt"), Linea(e.SinColores, null, 30.5m, null),
+                Linea(e.ConColores, "verde", 50, "para Pérez")))).GetProperty("id").GetGuid();
+            foreach (var (id, archivo) in new[] { (sinRepetidas, ""), (conRepetidas, "-repetidas") })
+            {
+                var pdf = await admin.GetAsync($"/api/pedidos/{id}/pdf");
+                Assert.Equal(HttpStatusCode.OK, pdf.StatusCode);
+                Assert.Equal("application/pdf", pdf.Content.Headers.ContentType!.MediaType);
+                var bytes = await pdf.Content.ReadAsByteArrayAsync();
+                Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
+                var output = Environment.GetEnvironmentVariable("SPORTLINK_PEDIDO_PDF_SAMPLE");
+                if (!string.IsNullOrWhiteSpace(output)) await File.WriteAllBytesAsync(output.Replace(".pdf", $"{archivo}.pdf"), bytes);
+            }
+
+            // El cuadro de resumen sale del helper: vacío sin repetidas; con repetidas, totales por variante en orden de aparición.
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            async Task<List<PedidoLinea>> Lineas(Guid id) => await db.PedidoLineas.IgnoreQueryFilters().Include(x => x.TipoCesped)
+                .Where(x => x.PedidoId == id).OrderBy(x => x.Orden).ToListAsync();
+            Assert.Empty(PedidoPdf.ResumenPorVariante(await Lineas(sinRepetidas)));
+            Assert.Equal([("Con colores", (string?)"Verde", 150m), ("Sin colores", null, 30.5m)], PedidoPdf.ResumenPorVariante(await Lineas(conRepetidas)));
         });
     }
 
@@ -368,7 +453,19 @@ public sealed class PedidoIntegrationTests
     // ── Infraestructura ─────────────────────────────────────────────────────────
     private static object Linea(Guid producto, string? color, decimal cantidadM2, string? nota) => new { tipoCespedId = producto, color, cantidadM2, nota };
     private static object Pedido(string? proveedor, params object[] lineas) => new { fecha = Hoy, proveedor, observaciones = (string?)null, lineas };
-    private static object Recibe(Guid producto, string? color, decimal cantidadM2) => new { tipoCespedId = producto, color, cantidadM2 };
+    private static object Recibe(Guid producto, string? color, decimal cantidadM2, Guid? lineaId = null) =>
+        new { tipoCespedId = producto, color, cantidadM2, pedidoLineaId = lineaId };
+
+    private static async Task<List<Guid>> IdsDeLineas(HttpClient client, Guid id) =>
+        (await Detalle(client, id)).GetProperty("lineas").EnumerateArray().Select(x => x.GetProperty("id").GetGuid()).ToList();
+
+    private static async Task<Dictionary<string, decimal>> VariantesBa(HttpClient client, Guid producto)
+    {
+        var stock = await client.GetFromJsonAsync<JsonElement>("/api/stock");
+        return stock.EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == DepositoBa).GetProperty("productos").EnumerateArray()
+            .Single(x => x.GetProperty("tipoCespedId").GetGuid() == producto).GetProperty("variantes").EnumerateArray()
+            .ToDictionary(x => x.GetProperty("color").GetString()!, x => x.GetProperty("saldoM2").GetDecimal());
+    }
     private static object Recepcion(Guid deposito, params object[] lineas) => new { depositoId = deposito, observaciones = "Control OK", lineas };
 
     private static async Task<JsonElement> Crear(HttpClient client, object body)
