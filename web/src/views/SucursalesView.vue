@@ -32,7 +32,7 @@ const isHistorical = (x: any) => String(x.id).toLowerCase() === historicalSucurs
 const blank = () => ({ nombre: '', nombreDeposito: '', depositoPropioId: null as string | null,
   razonSocial: '', cuit: '', condicionIva: null as string | null, domicilioFiscal: '',
   localidad: '', telefono: '', email: '', inicioActividades: '', ingresosBrutos: '',
-  puntoVentaAfip: null as number | null, activo: true, tieneLogo: false, usaImportaciones: true, usaCuentasCaja: false,
+  puntoVentaAfip: null as number | null, activo: true, tieneLogo: false, usaImportaciones: true, usaCuentasCaja: false, usaPedidos: false,
   presupuestoTextoFinanciacion: '', presupuestoTextoEntrega: '', presupuestoTextoGarantia: '', presupuestoTextoValidez: '' })
 const form = ref(blank())
 
@@ -95,6 +95,8 @@ function readBackendErrors(e: any) {
 async function save() {
   if (saving.value) return
   errors.value = { ...validateSucursalForm(form.value), ...validatePresupuestoTextos(form.value) }
+  if (form.value.usaPedidos && form.value.usaImportaciones)
+    errors.value.usaPedidos = 'Por ahora los pedidos solo están disponibles para sucursales que no trabajan con importaciones.'
   error.value = ''
   if (Object.keys(errors.value).length) return
   saving.value = true
@@ -284,6 +286,14 @@ onBeforeUnmount(releaseLogoPreview)
             <div>
               <label for="sucursal-cuentas-caja">Esta sucursal trabaja con varias cajas (efectivo, bancos)</label>
               <small class="block text-color-secondary">Permite cargar cajas de banco y elegir la caja en cada cobro. Las cajas se administran desde Productos → Cajas de la sucursal.</small>
+            </div>
+          </div>
+          <div class="toggle-activo mt-3">
+            <ToggleSwitch v-model="form.usaPedidos" input-id="sucursal-pedidos" :disabled="form.usaImportaciones && !form.usaPedidos" />
+            <div>
+              <label for="sucursal-pedidos">Usa pedidos</label>
+              <small class="block text-color-secondary">Habilita el módulo de pedidos. Solo para sucursales que no trabajan con importaciones.</small>
+              <small v-if="errors.usaPedidos" class="block text-red-600">{{ errors.usaPedidos }}</small>
             </div>
           </div>
         </section>
