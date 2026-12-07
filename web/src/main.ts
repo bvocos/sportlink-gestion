@@ -23,6 +23,7 @@ import './quote.css'
 import './sale-create.css'
 import './primevue-overrides.css'
 import './importaciones.css'
+import './pedidos.css'
 import './mobile.css'
 
 const updateSW = registerSW({

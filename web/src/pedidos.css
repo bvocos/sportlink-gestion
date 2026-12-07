@@ -1,0 +1,30 @@
+/* Módulo Pedidos: reutiliza la base visual de importaciones.css (imp-*) y agrega lo propio. */
+.ped-filters { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; }
+.ped-filters > .p-inputtext { flex: 2 1 16rem; width: auto; max-width: 28rem; }
+.ped-filters > .p-select { flex: 1 1 12rem; width: auto; max-width: 16rem; }
+.ped-detail-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
+.ped-span { grid-column: 1 / -1; }
+.ped-header-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem 1rem; }
+.ped-line-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 2fr); gap: .75rem; align-items: end; }
+.ped-rec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .75rem; align-items: end; }
+.ped-line-grid .field, .ped-rec-grid .field, .ped-header-grid .field { margin: 0; min-width: 0; }
+.ped-line-grid .p-select, .ped-line-grid .p-inputnumber, .ped-line-grid .p-inputtext,
+.ped-rec-grid .p-select, .ped-rec-grid .p-inputnumber, .ped-header-grid .p-select { width: 100%; }
+.ped-stock { display: block; margin-top: .5rem; color: var(--p-text-muted-color, #64748b); }
+.ped-readonly { padding: .5rem 0; min-height: 2.5rem; }
+.ped-subtotals { display: flex; flex-direction: column; gap: .35rem; }
+.ped-subtotal-row { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 1px dashed var(--p-content-border-color, #e2e8f0); padding: .2rem 0; }
+.ped-diff-igual { color: #15803d; }
+.ped-diff-faltante { color: #b45309; }
+.ped-diff-sobrante { color: #1d4ed8; }
+.ped-diff-badge { font-weight: 600; }
+.ped-resumen { margin: 0 0 1rem; padding-left: 1.25rem; display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
+
+@media (max-width: 1099px) {
+  .ped-line-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 699px) {
+  .ped-header-grid, .ped-line-grid { grid-template-columns: 1fr; }
+  .ped-filters > .p-inputtext, .ped-filters > .p-select { max-width: none; flex-basis: 100%; }
+  .ped-detail-actions > * { flex: 1 1 auto; }
+}

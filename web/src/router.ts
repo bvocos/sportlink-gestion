@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { auth } from './auth'
 import { branchContext } from './branchContext'
-import { usaImportacionesActivas } from './sucursalConfig'
+import { usaImportacionesActivas, usaPedidosActivos } from './sucursalConfig'
 
 const permissionRoutes: Record<string, string> = {
   dashboard: '/',
@@ -30,6 +30,10 @@ const routes = [
   { path: '/importaciones', name: 'importaciones', component: () => import('./views/ImportacionesView.vue'), meta: { permission: 'stock', title: 'Importaciones' } },
   { path: '/importaciones/recepcion', component: () => import('./views/RecepcionImportacionView.vue'), meta: { permission: 'stock', action: 'crear', title: 'Nueva recepción' } },
   { path: '/importaciones/:id/recepcion', component: () => import('./views/RecepcionImportacionView.vue'), meta: { permission: 'stock', action: 'crear', title: 'Agregar mercadería' } },
+  { path: '/pedidos', name: 'pedidos', component: () => import('./views/PedidosView.vue'), meta: { permission: 'stock', title: 'Pedidos' } },
+  { path: '/pedidos/nuevo', component: () => import('./views/PedidoFormView.vue'), meta: { permission: 'stock', action: 'crear', title: 'Nuevo pedido' } },
+  { path: '/pedidos/:id/editar', component: () => import('./views/PedidoFormView.vue'), meta: { permission: 'stock', action: 'editar', title: 'Editar pedido' } },
+  { path: '/pedidos/:id/recibir', component: () => import('./views/RecepcionPedidoView.vue'), meta: { permission: 'stock', action: 'crear', title: 'Recibir pedido' } },
   { path: '/presupuestos', component: () => import('./views/PresupuestosView.vue'), meta: { permission: 'presupuestos', title: 'Presupuestos' } },
   { path: '/presupuestos/nuevo', component: () => import('./views/NuevoPresupuestoView.vue'), meta: { permission: 'presupuestos', title: 'Nuevo presupuesto' } },
   { path: '/presupuestos/:id/editar', component: () => import('./views/NuevoPresupuestoView.vue'), meta: { permission: 'presupuestos', title: 'Editar presupuesto' } },
@@ -76,6 +80,9 @@ router.beforeEach(async to => {
     return auth.state.user.rol === 'Administrador' ? true : landingPage()
   if (to.path.startsWith('/importaciones') &&
       !usaImportacionesActivas(branchContext.state.active, auth.state.user))
+    return landingPage()
+  if (to.path.startsWith('/pedidos') &&
+      !usaPedidosActivos(branchContext.state.active, auth.state.user))
     return landingPage()
 
   const permission = to.meta.permission as string | undefined

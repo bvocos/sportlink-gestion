@@ -33,7 +33,7 @@ import { http } from './shared/api/httpClient'
 import DolarBlueWidget from './shared/components/DolarBlueWidget.vue'
 import Select from 'primevue/select'
 import { branchContext } from './branchContext'
-import { usaImportacionesActivas } from './sucursalConfig'
+import { usaImportacionesActivas, usaPedidosActivos } from './sucursalConfig'
 import { registerConfirmHandler, registerToastHandler } from '@/shared/feedbackBridge'
 
 const confirm = useConfirm()
@@ -45,6 +45,7 @@ type NavItem = { to: string; label: string; icon: AppIconClass; permission?: str
 type NavGroup = { id: string; label: string; items: NavItem[] }
 
 const faStock: AppIconClass = 'fa-solid fa-boxes-stacked'
+const faPedidos: AppIconClass = 'fa-solid fa-dolly'
 
 const open = ref(false)
 const collapsed = ref(localStorage.getItem('sidebar-collapsed') === 'true')
@@ -73,6 +74,7 @@ const allGroups: NavGroup[] = [
       { to: '/ventas', label: 'Ventas', icon: faCartShopping, permission: 'ventas' },
       { to: '/stock', label: 'Stock', icon: faStock, permission: 'stock' },
       { to: '/importaciones', label: 'Importaciones', icon: faClipboardList, permission: 'stock' },
+      { to: '/pedidos', label: 'Pedidos', icon: faPedidos, permission: 'stock' },
       { to: '/presupuestos', label: 'Presupuestos', icon: faFileLines, permission: 'presupuestos' },
       { to: '/entregas', label: 'Entregas', icon: faTruck, permission: 'entregas' },
       { to: '/clientes', label: 'Clientes', icon: faUsers, permission: 'clientes' },
@@ -104,7 +106,8 @@ const groups = computed(() => allGroups
   .map(group => ({
     ...group,
     items: group.items.filter(item => item.to !== '/importaciones' ||
-      usaImportacionesActivas(branchContext.state.active, auth.state.user)).filter(item => item.admin
+      usaImportacionesActivas(branchContext.state.active, auth.state.user)).filter(item => item.to !== '/pedidos' ||
+      usaPedidosActivos(branchContext.state.active, auth.state.user)).filter(item => item.admin
       ? auth.state.user?.rol === 'Administrador'
       : !item.permission || auth.can(item.permission)),
   }))
