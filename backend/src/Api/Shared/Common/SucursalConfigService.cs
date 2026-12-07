@@ -11,6 +11,12 @@ public static class SucursalConfigService
     public const string PedidosDeshabilitados = "El módulo de pedidos no está habilitado para esta sucursal.";
     public const string PedidosSoloSinImportaciones = "Por ahora los pedidos solo están disponibles para sucursales que no trabajan con importaciones.";
 
+    public const string SeguimientoPresupuestosDeshabilitado = "El seguimiento de presupuestos no está habilitado para esta sucursal.";
+
+    /// <summary>Si la sucursal usa el seguimiento de presupuestos (recontactos). Sucursal inexistente → false.</summary>
+    public static async Task<bool> UsaSeguimientoPresupuestos(AppDbContext db, Guid sucursalId, CancellationToken ct = default) =>
+        await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId).Select(x => x.UsaSeguimientoPresupuestos).SingleOrDefaultAsync(ct);
+
     /// <summary>Si la sucursal usa el módulo de pedidos. Sucursal inexistente → false.</summary>
     public static async Task<bool> UsaPedidos(AppDbContext db, Guid sucursalId, CancellationToken ct = default) =>
         await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId).Select(x => x.UsaPedidos).SingleOrDefaultAsync(ct);

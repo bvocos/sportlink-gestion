@@ -47,6 +47,7 @@ public static class AuthEndpoints
         var usaCuentasCaja = sucursalId.HasValue
             && await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId.Value).Select(x => x.UsaCuentasCaja).SingleOrDefaultAsync(ct);
         var usaPedidos = sucursalId.HasValue && await SucursalConfigService.UsaPedidos(db, sucursalId.Value, ct);
+        var usaSeguimientoPresupuestos = sucursalId.HasValue && await SucursalConfigService.UsaSeguimientoPresupuestos(db, sucursalId.Value, ct);
         return Results.Ok(new
         {
         id = user.FindFirstValue(ClaimTypes.NameIdentifier),
@@ -59,7 +60,8 @@ public static class AuthEndpoints
         sucursalNombre = user.FindFirstValue("sucursal_nombre"),
         usaImportaciones,
         usaCuentasCaja,
-        usaPedidos
+        usaPedidos,
+        usaSeguimientoPresupuestos
         });
     }
 

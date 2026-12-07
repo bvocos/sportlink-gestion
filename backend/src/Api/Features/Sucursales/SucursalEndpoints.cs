@@ -1,4 +1,5 @@
 using Api.Features.Auth;
+using Api.Features.Presupuestos;
 using Api.Shared.Common;
 using Api.Shared.Database;
 using Microsoft.EntityFrameworkCore;
@@ -15,7 +16,8 @@ public record SucursalRequest(string Nombre, Guid? DepositoPropioId, int? PuntoV
     string? Telefono = null, string? Email = null, DateOnly? InicioActividades = null,
     string? IngresosBrutos = null, bool UsaImportaciones = true, bool? UsaCuentasCaja = null,
     string? PresupuestoTextoFinanciacion = null, string? PresupuestoTextoEntrega = null,
-    string? PresupuestoTextoGarantia = null, string? PresupuestoTextoValidez = null, bool? UsaPedidos = null);
+    string? PresupuestoTextoGarantia = null, string? PresupuestoTextoValidez = null, bool? UsaPedidos = null,
+    bool? UsaSeguimientoPresupuestos = null);
 public record EstadoMaestroRequest(bool Activo);
 
 public static class SucursalEndpoints
@@ -56,7 +58,8 @@ public static class SucursalEndpoints
         string? Telefono, string? Email, DateOnly? InicioActividades, string? IngresosBrutos,
         int UsuariosAsignados, bool TieneLogo, DateTimeOffset? LogoActualizado, bool UsaImportaciones, bool UsaCuentasCaja,
         string? PresupuestoTextoFinanciacion, string? PresupuestoTextoEntrega,
-        string? PresupuestoTextoGarantia, string? PresupuestoTextoValidez, bool UsaPedidos);
+        string? PresupuestoTextoGarantia, string? PresupuestoTextoValidez, bool UsaPedidos,
+        bool UsaSeguimientoPresupuestos, DateOnly? SeguimientoPresupuestosDesde);
     private static SucursalResponse SucursalDto(Sucursal x, int usuariosAsignados = 0,
         bool tieneLogo = false, DateTimeOffset? logoActualizado = null) => new(
         x.Id, x.Nombre, x.DepositoPropioId, x.DepositoPropio.Nombre, x.PuntoVentaAfip,
@@ -64,7 +67,7 @@ public static class SucursalEndpoints
         x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, usuariosAsignados,
         tieneLogo, logoActualizado, x.UsaImportaciones, x.UsaCuentasCaja,
         x.PresupuestoTextoFinanciacion, x.PresupuestoTextoEntrega, x.PresupuestoTextoGarantia, x.PresupuestoTextoValidez,
-        x.UsaPedidos);
+        x.UsaPedidos, x.UsaSeguimientoPresupuestos, x.SeguimientoPresupuestosDesde);
     private static string? Clean(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
     internal static string? NormalizeCuit(string? value)
     {
@@ -128,6 +131,8 @@ public static class SucursalEndpoints
         if (r.UsaCuentasCaja.HasValue) x.UsaCuentasCaja = r.UsaCuentasCaja.Value;
         // null = no cambiar (clientes anteriores a los pedidos).
         if (r.UsaPedidos.HasValue) x.UsaPedidos = r.UsaPedidos.Value;
+        // null = no cambiar. Al activarlo, PrepararActivacion fija la fecha de inicio y los estados iniciales.
+        if (r.UsaSeguimientoPresupuestos.HasValue) x.UsaSeguimientoPresupuestos = r.UsaSeguimientoPresupuestos.Value;
         // Textos del presupuesto: null = no cambiar (clientes que no los envían); vacío o en blanco = volver al texto estándar.
         if (r.PresupuestoTextoFinanciacion is not null) x.PresupuestoTextoFinanciacion = SucursalTextosPresupuesto.Normalize(r.PresupuestoTextoFinanciacion);
         if (r.PresupuestoTextoEntrega is not null) x.PresupuestoTextoEntrega = SucursalTextosPresupuesto.Normalize(r.PresupuestoTextoEntrega);
@@ -217,7 +222,7 @@ public static class SucursalEndpoints
                 x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, x.Usuarios.Count,
                 x.Logo != null, x.Logo == null ? null : x.Logo.UpdatedAt, x.UsaImportaciones, x.UsaCuentasCaja,
                 x.PresupuestoTextoFinanciacion, x.PresupuestoTextoEntrega, x.PresupuestoTextoGarantia, x.PresupuestoTextoValidez,
-                x.UsaPedidos))
+                x.UsaPedidos, x.UsaSeguimientoPresupuestos, x.SeguimientoPresupuestosDesde))
             .ToListAsync(ct);
     private static async Task<IResult?> CommonValidation(SucursalRequest r, Guid? except, AppDbContext db, CancellationToken ct)
     {
@@ -255,7 +260,7 @@ public static class SucursalEndpoints
                     db.Add(d); await db.SaveChangesAsync(ct);
                 }
                 var x = new Sucursal { DepositoPropioId = d.Id, DepositoPropio = d }; Apply(x, r);
-                db.Add(x); await db.SaveChangesAsync(ct); d.SucursalId = x.Id; await db.SaveChangesAsync(ct);
+                db.Add(x); await SeguimientoEndpoints.PrepararActivacion(db, x, ct); await db.SaveChangesAsync(ct); d.SucursalId = x.Id; await db.SaveChangesAsync(ct);
                 await CuentasCajaService.EnsureDefaults(db, x.Id, ct);
                 await tx.CommitAsync(ct); return Results.Created($"/api/sucursales/{x.Id}", SucursalDto(x));
             }
@@ -288,6 +293,8 @@ public static class SucursalEndpoints
                 return Results.Conflict(new { message = "Hay cajas adicionales con saldo. Transferilo a las cajas de efectivo antes de dejar de usar varias cajas." });
         }
         Apply(x, r);
+        await SeguimientoEndpoints.PrepararActivacion(db, x, ct);
+        // Un solo SaveChanges: la sucursal, la fecha de inicio y los estados iniciales se guardan juntos (o nada).
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateException) { return Results.Conflict(new { message = "Ya existe una sucursal con ese CUIT, punto de venta o nombre." }); }
         var usuariosAsignados = await db.Usuarios.CountAsync(u => u.SucursalId == id, ct);

@@ -170,6 +170,7 @@ app.MapMaestroEndpoints();
 app.MapGeografiaEndpoints();
 app.MapGastoEndpoints();
 app.MapPresupuestoEndpoints();
+app.MapSeguimientoPresupuestoEndpoints();
 app.MapRemitoEndpoints();
 app.MapSucursalEndpoints();
 app.MapStockEndpoints();

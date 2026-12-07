@@ -41,7 +41,25 @@ public static class PresupuestoEndpoints
             totals.SubtotalContado, totals.SubtotalFinanciado, totals.TotalContado, totals.TotalFinanciado, totals.EntregaInicial, totals.SaldoFinanciado,
             lineas = x.Lineas.Select(l => new { l.Id, l.TipoCespedId, l.Producto, l.Descripcion, l.DescripcionPresupuesto, l.EspecificacionesPresupuesto, l.FichaTecnicaUrl, l.Color, l.CantidadM2, l.PrecioContadoM2, l.PrecioFinanciadoM2, l.TotalContado, l.TotalFinanciado }) };
     }
-    private static async Task<IResult> List(ClaimsPrincipal user, AppDbContext db, CancellationToken ct) => Results.Ok((await Query(db, user).OrderByDescending(x => x.Numero).ToListAsync(ct)).Select(Dto));
+    private static async Task<IResult> List(ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+    {
+        var presupuestos = await Query(db, user).OrderByDescending(x => x.Numero).ToListAsync(ct);
+        var sucursalId = user.SucursalId();
+        // Sin seguimiento habilitado el listado queda idéntico; con seguimiento se agrega el bloque "seguimiento".
+        if (!sucursalId.HasValue || !await SucursalConfigService.UsaSeguimientoPresupuestos(db, sucursalId.Value, ct))
+            return Results.Ok(presupuestos.Select(Dto));
+        var bloques = await SeguimientoEndpoints.BloquesListado(db, presupuestos,
+            await SeguimientoEndpoints.Desde(db, sucursalId.Value, ct), ct);
+        return Results.Ok(presupuestos.Select(x =>
+        {
+            var nodo = System.Text.Json.JsonSerializer.SerializeToNode(Dto(x), ListadoJson)!.AsObject();
+            nodo["seguimiento"] = System.Text.Json.JsonSerializer.SerializeToNode(bloques[x.Id], ListadoJson);
+            return nodo;
+        }));
+    }
+    // Mismas opciones que la API (camelCase y enums como texto).
+    private static readonly System.Text.Json.JsonSerializerOptions ListadoJson =
+        new(System.Text.Json.JsonSerializerDefaults.Web) { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } };
     private static async Task<IResult> Filters(ClaimsPrincipal user, AppDbContext db, CancellationToken ct) { var depositIds = SucursalDepositoService.VisibleDeposits(db.Depositos.AsNoTracking().Where(x => x.Activo), user).Select(x => x.Id); return Results.Ok(new {
         clientes = await db.Clientes.AsNoTracking().WhereVisibleParaUsuario(user).OrderBy(x => x.Apellido).ThenBy(x => x.Nombre)
             .Select(x => new { x.Id, nombreCompleto = (x.Nombre + " " + x.Apellido).Trim(), x.Telefono, x.Localidad, x.Provincia }).ToListAsync(ct),
