@@ -1,16 +1,28 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import AppButton from '@/shared/components/AppButton.vue'
 import PresupuestoPdfPreview from '@/shared/components/PresupuestoPdfPreview.vue'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
 import Message from 'primevue/message'
+import Select from 'primevue/select'
+import Tag from 'primevue/tag'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { faDownload, faEye, faPen, faTrash } from '@/shared/icons'
 import { http, apiErrorMessage } from '@/shared/api/httpClient'
 import { auth } from '@/auth'
 import { confirmAction, notify } from '@/shared/uiFeedback'
 import { TABLE_ROWS, TABLE_ROWS_OPTIONS } from '@/shared/tablePagination'
+import { branchContext } from '@/branchContext'
+import { usaSeguimientoPresupuestosActivo } from '@/sucursalConfig'
+import {
+  FILTROS_SEGUIMIENTO, abrirRecontactosDesdeQuery, etiquetaSeguimiento, filtrarPorSeguimiento, type FiltroSeguimiento,
+} from '@/seguimientoPresupuestos'
+import { SEGUIMIENTO_CAMBIADO } from '@/presupuesto/seguimiento/seguimientoApi'
+import RecontactosDialog from '@/presupuesto/seguimiento/RecontactosDialog.vue'
+import HistorialSeguimientoDialog from '@/presupuesto/seguimiento/HistorialSeguimientoDialog.vue'
+import EstadosSeguimientoDialog from '@/presupuesto/seguimiento/EstadosSeguimientoDialog.vue'
 
 const items = ref<any[]>([])
 const loading = ref(true)
@@ -20,6 +32,36 @@ const previewTitle = ref('')
 const previewLoading = ref(false)
 const selectedId = ref<string | null>(null)
 const previewPanelRef = ref<HTMLElement | null>(null)
+
+const route = useRoute()
+const router = useRouter()
+
+// Seguimiento de presupuestos: todo depende de la bandera de la sucursal; sin ella la pantalla queda como siempre.
+const seguimientoActivo = computed(() => usaSeguimientoPresupuestosActivo(branchContext.state.active, auth.state.user))
+const puedeSeguir = computed(() => seguimientoActivo.value && auth.can('presupuestos', 'seguimiento'))
+const esAdmin = computed(() => auth.state.user?.rol === 'Administrador')
+const filtroSeguimiento = ref<FiltroSeguimiento>('todos')
+const visibles = computed(() => seguimientoActivo.value ? filtrarPorSeguimiento(items.value, filtroSeguimiento.value) : items.value)
+const pendientes = ref<{ pendientes: number; atrasados: number } | null>(null)
+const recontactosVisible = ref(false)
+const estadosVisible = ref(false)
+const historialId = ref<string | null>(null)
+
+async function cargarResumen() {
+  if (!puedeSeguir.value) return
+  try { pendientes.value = (await http.get('/presupuestos/seguimiento/resumen')).data }
+  catch { pendientes.value = null }
+}
+
+function seguimientoCambiado() { load(); cargarResumen() }
+
+function cerrarRecontactos() {
+  recontactosVisible.value = false
+  if (abrirRecontactosDesdeQuery(route.query)) {
+    const { recontactos: _, ...resto } = route.query
+    router.replace({ query: resto })
+  }
+}
 
 const usd = (v: number) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'USD' }).format(v)
 
@@ -93,24 +135,45 @@ async function remove(x: any) {
   }
 }
 
-onMounted(load)
-onBeforeUnmount(closePreview)
+onMounted(() => {
+  load()
+  cargarResumen()
+  if (puedeSeguir.value && abrirRecontactosDesdeQuery(route.query)) recontactosVisible.value = true
+  window.addEventListener(SEGUIMIENTO_CAMBIADO, seguimientoCambiado)
+})
+onBeforeUnmount(() => {
+  closePreview()
+  window.removeEventListener(SEGUIMIENTO_CAMBIADO, seguimientoCambiado)
+})
 </script>
 
 <template>
   <section class="page compact-page">
     <div class="page-toolbar flex justify-content-between align-items-center flex-wrap gap-3">
       <p class="page-desc text-color-secondary m-0">Propuestas comerciales en USD listas para enviar.</p>
-      <RouterLink v-if="auth.can('presupuestos', 'crear')" to="/presupuestos/nuevo">
-        <AppButton label="Nuevo presupuesto" icon="pi pi-plus" />
-      </RouterLink>
-      <AppButton v-else no-permission label="Nuevo presupuesto" icon="pi pi-plus" />
+      <div class="flex flex-wrap gap-2 align-items-center">
+        <template v-if="seguimientoActivo">
+          <Select v-model="filtroSeguimiento" :options="FILTROS_SEGUIMIENTO" option-label="label" option-value="value"
+            aria-label="Filtrar por seguimiento" class="filtro-seguimiento" style="width: 13rem" />
+          <AppButton v-if="puedeSeguir" :label="`Recontactos (${pendientes?.pendientes ?? 0})`" icon="pi pi-phone"
+            :severity="pendientes?.atrasados ? 'danger' : 'secondary'" :outlined="!pendientes?.pendientes"
+            :tooltip="pendientes?.atrasados ? `${pendientes.atrasados} atrasados` : 'Presupuestos para recontactar'"
+            @click="recontactosVisible = true" />
+          <AppButton v-else no-permission label="Recontactos" icon="pi pi-phone" severity="secondary" outlined />
+          <AppButton v-if="esAdmin" text severity="secondary" icon="pi pi-cog" tooltip="Administrar estados de seguimiento"
+            aria-label="Administrar estados de seguimiento" @click="estadosVisible = true" />
+        </template>
+        <RouterLink v-if="auth.can('presupuestos', 'crear')" to="/presupuestos/nuevo">
+          <AppButton label="Nuevo presupuesto" icon="pi pi-plus" />
+        </RouterLink>
+        <AppButton v-else no-permission label="Nuevo presupuesto" icon="pi pi-plus" />
+      </div>
     </div>
 
     <Message v-if="error" severity="error" class="mb-3" :closable="false">{{ error }}</Message>
     <div v-else class="table-panel">
       <DataTable
-        :value="items"
+        :value="visibles"
         :loading="loading"
         :row-class="rowClass"
         paginator
@@ -119,7 +182,11 @@ onBeforeUnmount(closePreview)
         striped-rows
       >
         <template #empty>
-          <div class="text-center py-5">
+          <div v-if="items.length" class="text-center py-5">
+            <p class="font-bold mb-2">Ningún presupuesto coincide con el filtro de seguimiento</p>
+            <AppButton label="Ver todos" severity="secondary" outlined @click="filtroSeguimiento = 'todos'" />
+          </div>
+          <div v-else class="text-center py-5">
             <p class="font-bold mb-2">Todavía no hay presupuestos</p>
             <p class="text-color-secondary mb-3">Armá una propuesta en USD lista para enviar al cliente.</p>
             <RouterLink v-if="auth.can('presupuestos', 'crear')" to="/presupuestos/nuevo">
@@ -142,6 +209,20 @@ onBeforeUnmount(closePreview)
         </Column>
         <Column header="Vigencia">
           <template #body>24 horas</template>
+        </Column>
+        <Column v-if="seguimientoActivo" header="Seguimiento">
+          <template #body="{ data }">
+            <template v-if="etiquetaSeguimiento(data.seguimiento)">
+              <button v-if="puedeSeguir" type="button" class="seguimiento-chip" :aria-label="`Ver seguimiento: ${data.seguimiento.estado}`"
+                v-tooltip.top="etiquetaSeguimiento(data.seguimiento)!.detalle || 'Ver historial'" @click="historialId = data.id">
+                <Tag :value="etiquetaSeguimiento(data.seguimiento)!.texto" :severity="etiquetaSeguimiento(data.seguimiento)!.severidad" />
+              </button>
+              <span v-else v-tooltip.top="etiquetaSeguimiento(data.seguimiento)!.detalle">
+                <Tag :value="etiquetaSeguimiento(data.seguimiento)!.texto" :severity="etiquetaSeguimiento(data.seguimiento)!.severidad" />
+              </span>
+            </template>
+            <small v-else class="text-color-secondary" v-tooltip.top="'Anterior al inicio del seguimiento'">—</small>
+          </template>
         </Column>
         <Column header="" body-class="cell-actions">
           <template #body="{ data }">
@@ -172,6 +253,12 @@ onBeforeUnmount(closePreview)
       </DataTable>
     </div>
 
+    <template v-if="puedeSeguir">
+      <RecontactosDialog :visible="recontactosVisible" @close="cerrarRecontactos" @historial="id => historialId = id" />
+      <HistorialSeguimientoDialog :presupuesto-id="historialId" @close="historialId = null" />
+    </template>
+    <EstadosSeguimientoDialog v-if="esAdmin && seguimientoActivo" :visible="estadosVisible" @close="estadosVisible = false" />
+
     <div v-if="selectedId" ref="previewPanelRef">
       <PresupuestoPdfPreview
         :title="previewTitle"
@@ -182,3 +269,9 @@ onBeforeUnmount(closePreview)
     </div>
   </section>
 </template>
+
+<style scoped>
+.filtro-seguimiento { min-width: 12rem; }
+.seguimiento-chip { background: none; border: 0; padding: 0; cursor: pointer; border-radius: 1rem; }
+.seguimiento-chip:focus-visible { outline: 2px solid var(--p-primary-color, #16a34a); outline-offset: 2px; }
+</style>

@@ -13,6 +13,14 @@ export function usaPedidosActivos(
   return active ? active.usaPedidos === true : user?.usaPedidos === true
 }
 
+/** Seguimiento de presupuestos (recontactos): solo si la sucursal activa (o la del usuario) lo tiene habilitado. */
+export function usaSeguimientoPresupuestosActivo(
+  active: { usaSeguimientoPresupuestos?: boolean } | null | undefined,
+  user: { usaSeguimientoPresupuestos?: boolean } | null | undefined,
+) {
+  return active ? active.usaSeguimientoPresupuestos === true : user?.usaSeguimientoPresupuestos === true
+}
+
 export function requiereVariante(colores: string[] | null | undefined, usaImportaciones: boolean) {
   return !usaImportaciones && Boolean(colores?.length)
 }

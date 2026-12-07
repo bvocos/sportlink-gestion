@@ -14,6 +14,7 @@ export interface Session {
   usaImportaciones?: boolean
   usaCuentasCaja?: boolean
   usaPedidos?: boolean
+  usaSeguimientoPresupuestos?: boolean
 }
 
 export type PermissionMatrix = Record<string, Record<string, boolean> | boolean>

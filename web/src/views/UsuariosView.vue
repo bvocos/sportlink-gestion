@@ -57,7 +57,8 @@ const sucursalesActivas = computed(() => sucursales.value.filter(x => x.activo))
 const flagsDe = (sucursalId: string | null | undefined): FlagsSucursal => {
   const sucursal = sucursales.value.find(x => x.id === sucursalId)
   return sucursal
-    ? { usaImportaciones: sucursal.usaImportaciones === true, usaPedidos: sucursal.usaPedidos === true, usaCuentasCaja: sucursal.usaCuentasCaja === true }
+    ? { usaImportaciones: sucursal.usaImportaciones === true, usaPedidos: sucursal.usaPedidos === true, usaCuentasCaja: sucursal.usaCuentasCaja === true,
+        usaSeguimientoPresupuestos: sucursal.usaSeguimientoPresupuestos === true }
     : null
 }
 const flags = computed(() => flagsDe(form.value.sucursalId))

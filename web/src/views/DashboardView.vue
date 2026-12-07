@@ -12,6 +12,8 @@ import DashboardLineChart from '@/shared/components/DashboardLineChart.vue'
 import DashboardBarChart from '@/shared/components/DashboardBarChart.vue'
 import DashboardMixChart from '@/shared/components/DashboardMixChart.vue'
 import type { DashboardSeriesPoint } from '@/shared/dashboardSeries'
+import { branchContext } from '@/branchContext'
+import { usaSeguimientoPresupuestosActivo } from '@/sucursalConfig'
 
 type Summary = { cantidad: number; facturacion: number }
 type DashboardData = {
@@ -37,6 +39,14 @@ const loading = ref(false)
 const loadError = ref('')
 const sucursalId = ref('')
 const isAdmin = computed(() => auth.state.user?.rol === 'Administrador')
+const recontactos = ref<{ pendientes: number; atrasados: number } | null>(null)
+
+/** Tarjeta de recontactos: solo con el seguimiento habilitado en la sucursal y el permiso correspondiente. */
+async function loadRecontactos() {
+  if (!usaSeguimientoPresupuestosActivo(branchContext.state.active, auth.state.user) || !auth.can('presupuestos', 'seguimiento')) return
+  try { recontactos.value = (await http.get('/presupuestos/seguimiento/resumen')).data }
+  catch { recontactos.value = null }
+}
 
 async function load() {
   loading.value = true
@@ -65,7 +75,7 @@ const greeting = computed(() => {
 })
 const todayLabel = computed(() => new Date().toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' }))
 
-onMounted(load)
+onMounted(() => { load(); loadRecontactos() })
 </script>
 
 <template>
@@ -162,6 +172,11 @@ onMounted(load)
           <small>Ventas con saldo pendiente</small>
           <strong>{{ money(data.ventasConSaldo.totalUsd) }}</strong>
           <em>{{ pluralize(data.ventasConSaldo.cantidad, 'venta', 'ventas') }} · Ver detalle →</em>
+        </RouterLink>
+        <RouterLink v-if="recontactos && !sucursalId" class="card metric metric-link" to="/presupuestos?recontactos=1">
+          <small>Presupuestos para recontactar</small>
+          <strong>{{ recontactos.pendientes }}</strong>
+          <em>{{ recontactos.atrasados ? `${pluralize(recontactos.atrasados, 'atrasado', 'atrasados')} · ` : '' }}Ver recontactos →</em>
         </RouterLink>
         <RouterLink v-if="data.deudaClientes && auth.can('clientes')" class="card metric metric-link" to="/clientes?deuda=1">
           <small>Deuda total de clientes</small>

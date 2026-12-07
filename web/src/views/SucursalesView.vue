@@ -32,7 +32,7 @@ const isHistorical = (x: any) => String(x.id).toLowerCase() === historicalSucurs
 const blank = () => ({ nombre: '', nombreDeposito: '', depositoPropioId: null as string | null,
   razonSocial: '', cuit: '', condicionIva: null as string | null, domicilioFiscal: '',
   localidad: '', telefono: '', email: '', inicioActividades: '', ingresosBrutos: '',
-  puntoVentaAfip: null as number | null, activo: true, tieneLogo: false, usaImportaciones: true, usaCuentasCaja: false, usaPedidos: false,
+  puntoVentaAfip: null as number | null, activo: true, tieneLogo: false, usaImportaciones: true, usaCuentasCaja: false, usaPedidos: false, usaSeguimientoPresupuestos: false,
   presupuestoTextoFinanciacion: '', presupuestoTextoEntrega: '', presupuestoTextoGarantia: '', presupuestoTextoValidez: '' })
 const form = ref(blank())
 
@@ -294,6 +294,14 @@ onBeforeUnmount(releaseLogoPreview)
               <label for="sucursal-pedidos">Usa pedidos</label>
               <small class="block text-color-secondary">Habilita el módulo de pedidos. Solo para sucursales que no trabajan con importaciones.</small>
               <small v-if="errors.usaPedidos" class="block text-red-600">{{ errors.usaPedidos }}</small>
+            </div>
+          </div>
+          <div class="toggle-activo mt-3">
+            <ToggleSwitch v-model="form.usaSeguimientoPresupuestos" input-id="sucursal-seguimiento" />
+            <div>
+              <label for="sucursal-seguimiento">Seguimiento de presupuestos</label>
+              <small class="block text-color-secondary">Muestra a quién recontactar a los 7 y 20 días de cada presupuesto y permite registrar el resultado. Al activarlo por primera vez se incluyen los presupuestos de los últimos 30 días.</small>
+              <small v-if="(form as any).seguimientoPresupuestosDesde" class="block text-color-secondary">Seguimiento desde el {{ new Date((form as any).seguimientoPresupuestosDesde + 'T00:00:00').toLocaleDateString('es-AR') }}.</small>
             </div>
           </div>
         </section>
