@@ -13,8 +13,9 @@ export interface StockProducto {
 }
 export interface StockDeposito { id: string; nombre: string; controlaStock?: boolean; permiteRegistrarIngreso: boolean; productos: StockProducto[] }
 
-export interface LineaPedido { tipoCespedId: string; producto?: string; color: string | null; cantidadM2: number; nota?: string | null }
+export interface LineaPedido { tipoCespedId: string; producto?: string; color: string | null; cantidadM2: number | null; nota?: string | null }
 export interface LineaDetalle {
+  id?: string
   tipoCespedId: string
   producto: string
   color: string | null
@@ -23,7 +24,17 @@ export interface LineaDetalle {
   cantidadRecibidaM2?: number | null
 }
 export interface PedidoParaCompartir { numero: number; fecha: string; proveedor: string; lineas: LineaDetalle[] }
-export interface LineaRecepcion { key: number; tipoCespedId: string; producto: string; color: string | null; pedidoM2: number; recibidoM2: number; nota?: string | null }
+/** Fila de la recepción: con lineaId es una línea del pedido; sin lineaId es algo que llegó y no estaba pedido. */
+export interface LineaRecepcion {
+  key: number
+  lineaId?: string | null
+  tipoCespedId: string
+  producto: string
+  color: string | null
+  pedidoM2: number
+  recibidoM2: number
+  nota?: string | null
+}
 
 export const ESTADO_SEVERITY: Record<EstadoPedido, 'info' | 'warn' | 'success' | 'secondary'> = {
   Abierto: 'info', Enviado: 'warn', Recibido: 'success', Cancelado: 'secondary',
@@ -38,21 +49,28 @@ export const numeroPedido = (n: number) => String(n).padStart(5, '0')
 /** Clave de variante: producto + color sin distinguir mayúsculas (igual que el backend). */
 export const claveVariante = (tipoCespedId: string, color: string | null | undefined) => `${tipoCespedId}|${(color ?? '').toUpperCase()}`
 
-/** Índices de líneas que repiten producto+color de una línea anterior. */
-export function lineasDuplicadas(lineas: Pick<LineaPedido, 'tipoCespedId' | 'color'>[]) {
-  const vistas = new Map<string, number>()
-  const duplicadas = new Map<number, number>()
-  lineas.forEach((linea, index) => {
-    if (!linea.tipoCespedId) return
+export interface TotalVariante { tipoCespedId: string; producto: string; color: string | null; totalM2: number; lineas: number }
+
+/**
+ * Totales por producto+color (sin distinguir mayúsculas), en orden de primera aparición y con el nombre/color tal como
+ * se cargó la primera vez. Un pedido puede repetir una variante en varias líneas, cada una con su nota (para quién es).
+ */
+export function resumenPorVariante(lineas: LineaPedido[]): TotalVariante[] {
+  const map = new Map<string, TotalVariante>()
+  for (const linea of lineas) {
+    if (!linea.tipoCespedId) continue
     const clave = claveVariante(linea.tipoCespedId, linea.color)
-    const anterior = vistas.get(clave)
-    if (anterior === undefined) vistas.set(clave, index)
-    else duplicadas.set(index, anterior)
-  })
-  return duplicadas
+    const actual = map.get(clave) ?? { tipoCespedId: linea.tipoCespedId, producto: linea.producto ?? '', color: linea.color, totalM2: 0, lineas: 0 }
+    actual.totalM2 = round2(actual.totalM2 + (Number(linea.cantidadM2) || 0))
+    actual.lineas++
+    map.set(clave, actual)
+  }
+  return [...map.values()]
 }
 
-export function totalM2(lineas: { cantidadM2: number }[]) {
+export const hayVariantesRepetidas = (lineas: LineaPedido[]) => resumenPorVariante(lineas).some(x => x.lineas > 1)
+
+export function totalM2(lineas: { cantidadM2: number | null }[]) {
   return round2(lineas.reduce((sum, linea) => sum + (Number(linea.cantidadM2) || 0), 0))
 }
 
@@ -97,53 +115,71 @@ export function textoParaCopiar(pedido: PedidoParaCompartir) {
     const nota = linea.nota ? ` (${linea.nota})` : ''
     return `- ${linea.producto}${variante}: ${formatM2(linea.cantidadPedidaM2)}${nota}`
   })
-  const total = totalM2(lineas.map(x => ({ cantidadM2: x.cantidadPedidaM2 })))
-  return [`Pedido N° ${pedido.numero} – ${fechaAr(pedido.fecha)} – ${pedido.proveedor}`, ...renglones, `Total: ${formatM2(total)}`].join('\n')
+  const comoPedido = lineas.map(x => ({ tipoCespedId: x.tipoCespedId, producto: x.producto, color: x.color, cantidadM2: x.cantidadPedidaM2 }))
+  // Con variantes repetidas (una línea por destinatario) se agrega el total por producto y color.
+  const resumen = hayVariantesRepetidas(comoPedido)
+    ? ['Resumen:', ...resumenPorVariante(comoPedido).map(x => `- ${x.producto}${x.color ? ` ${x.color}` : ''}: ${formatM2(x.totalM2)}`)]
+    : []
+  return [`Pedido N° ${pedido.numero} – ${fechaAr(pedido.fecha)} – ${pedido.proveedor}`, ...renglones, ...resumen, `Total: ${formatM2(totalM2(comoPedido))}`].join('\n')
 }
 
-/** Recepción precargada con lo pedido (solo líneas con cantidad pedida). */
+/** Recepción precargada con lo pedido: una fila por línea del pedido (con su id y su nota). */
 export function precargarRecepcion(lineas: LineaDetalle[]): LineaRecepcion[] {
   return lineas.filter(x => x.cantidadPedidaM2 > 0).map((linea, index) => ({
-    key: index, tipoCespedId: linea.tipoCespedId, producto: linea.producto, color: linea.color,
+    key: index, lineaId: linea.id ?? null, tipoCespedId: linea.tipoCespedId, producto: linea.producto, color: linea.color,
     pedidoM2: round2(linea.cantidadPedidaM2), recibidoM2: round2(linea.cantidadPedidaM2), nota: linea.nota ?? null,
   }))
 }
 
 export type TipoDiferencia = 'igual' | 'faltante' | 'sobrante'
-export interface Diferencia { tipoCespedId: string; producto: string; color: string | null; pedidoM2: number; recibidoM2: number; diferenciaM2: number; tipo: TipoDiferencia }
+export interface Diferencia {
+  lineaId: string | null
+  tipoCespedId: string
+  producto: string
+  color: string | null
+  nota: string | null
+  pedidoM2: number
+  recibidoM2: number
+  diferenciaM2: number
+  tipo: TipoDiferencia
+}
 
 export const tipoDiferencia = (pedido: number, recibido: number): TipoDiferencia =>
   round2(recibido) === round2(pedido) ? 'igual' : round2(recibido) < round2(pedido) ? 'faltante' : 'sobrante'
 
 /**
- * Diferencias por variante entre lo pedido y lo recibido. Suma las líneas repetidas de la recepción (como el backend)
- * y agrega lo recibido que no estaba en el pedido.
+ * Diferencias por fila (como el backend): no se agrupa por variante, así dos líneas del mismo producto y color con
+ * distinta nota se controlan por separado. Las filas agregadas en la recepción tienen pedido 0 ("no estaba pedido").
  */
 export function calcularDiferencias(lineas: LineaRecepcion[]): Diferencia[] {
-  const map = new Map<string, Diferencia>()
-  for (const linea of lineas) {
-    if (!linea.tipoCespedId) continue
-    const clave = claveVariante(linea.tipoCespedId, linea.color)
-    const actual = map.get(clave) ?? { tipoCespedId: linea.tipoCespedId, producto: linea.producto, color: linea.color, pedidoM2: 0, recibidoM2: 0, diferenciaM2: 0, tipo: 'igual' as TipoDiferencia }
-    actual.pedidoM2 = round2(actual.pedidoM2 + (Number(linea.pedidoM2) || 0))
-    actual.recibidoM2 = round2(actual.recibidoM2 + (Number(linea.recibidoM2) || 0))
-    map.set(clave, actual)
-  }
-  return [...map.values()].map(x => ({ ...x, diferenciaM2: round2(x.recibidoM2 - x.pedidoM2), tipo: tipoDiferencia(x.pedidoM2, x.recibidoM2) }))
+  return lineas.filter(x => x.tipoCespedId).map(linea => {
+    const pedidoM2 = linea.lineaId ? round2(linea.pedidoM2) : 0
+    const recibidoM2 = round2(linea.recibidoM2)
+    return {
+      lineaId: linea.lineaId ?? null, tipoCespedId: linea.tipoCespedId, producto: linea.producto, color: linea.color, nota: linea.nota ?? null,
+      pedidoM2, recibidoM2, diferenciaM2: round2(recibidoM2 - pedidoM2), tipo: tipoDiferencia(pedidoM2, recibidoM2),
+    }
+  })
 }
 
-/** Resumen para confirmar ("Faltan X m² de…, sobran Y m² de…"); vacío si todo coincide. */
+/** Resumen para confirmar ("Faltan X m² de… (nota)", "Sobran Y m² de…"); vacío si todo coincide. */
 export function resumenDiferencias(diferencias: Diferencia[]) {
-  const nombre = (d: Diferencia) => d.color ? `${d.producto} ${d.color}` : d.producto
+  const nombre = (d: Diferencia) => `${d.color ? `${d.producto} ${d.color}` : d.producto}${d.nota ? ` (${d.nota})` : ''}`
   const faltan = diferencias.filter(d => d.tipo === 'faltante').map(d => `Faltan ${formatM2(-d.diferenciaM2)} de ${nombre(d)}`)
-  const sobran = diferencias.filter(d => d.tipo === 'sobrante').map(d => `Sobran ${formatM2(d.diferenciaM2)} de ${nombre(d)}${d.pedidoM2 === 0 ? ' (no estaba pedido)' : ''}`)
+  const sobran = diferencias.filter(d => d.tipo === 'sobrante').map(d => `Sobran ${formatM2(d.diferenciaM2)} de ${nombre(d)}${d.lineaId ? '' : ' (no estaba pedido)'}`)
   return [...faltan, ...sobran]
 }
 
-/** Cuerpo de la recepción para el backend: omite las líneas en 0 (lo que no llegó). */
+/**
+ * Cuerpo de la recepción para el backend. Las líneas del pedido viajan siempre con su pedidoLineaId (en 0 si no
+ * llegaron); las filas agregadas sin id solo si tienen cantidad.
+ */
 export function cuerpoRecepcion(lineas: LineaRecepcion[]) {
-  return lineas.filter(x => x.tipoCespedId && Number(x.recibidoM2) > 0)
-    .map(x => ({ tipoCespedId: x.tipoCespedId, color: x.color || null, cantidadM2: round2(x.recibidoM2) }))
+  return lineas.filter(x => x.tipoCespedId && (x.lineaId || Number(x.recibidoM2) > 0))
+    .map(x => ({ pedidoLineaId: x.lineaId || null, tipoCespedId: x.tipoCespedId, color: x.color || null, cantidadM2: round2(x.recibidoM2) }))
 }
+
+/** Hay algo para ingresar al stock (al menos una fila con cantidad). */
+export const hayCantidadRecibida = (lineas: LineaRecepcion[]) => lineas.some(x => x.tipoCespedId && Number(x.recibidoM2) > 0)
 
 export const tieneMasDeDosDecimales = (value: number) => Math.abs(Math.round(value * 100) - value * 100) > 1e-6

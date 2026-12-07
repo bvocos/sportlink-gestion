@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  calcularDiferencias, cuerpoRecepcion, lineasDuplicadas, precargarRecepcion, productosPedibles, resumenDiferencias,
-  stockVariante, subtotalesPorProducto, textoParaCopiar, tieneMasDeDosDecimales, totalM2, type StockDeposito,
+  calcularDiferencias, cuerpoRecepcion, hayCantidadRecibida, hayVariantesRepetidas, precargarRecepcion, productosPedibles, resumenDiferencias,
+  resumenPorVariante, stockVariante, subtotalesPorProducto, textoParaCopiar, tieneMasDeDosDecimales, totalM2, type StockDeposito,
 } from './pedidos'
 
 const depositos: StockDeposito[] = [
@@ -16,12 +16,21 @@ const depositos: StockDeposito[] = [
 ]
 
 describe('pedidos: formulario', () => {
-  it('detecta producto+color repetido sin distinguir mayúsculas', () => {
-    const duplicadas = lineasDuplicadas([
-      { tipoCespedId: 'p1', color: 'Verde' }, { tipoCespedId: 'p1', color: 'Azul' }, { tipoCespedId: 'p1', color: 'VERDE' },
-      { tipoCespedId: 'p2', color: null }, { tipoCespedId: '', color: null }, { tipoCespedId: 'p2', color: null },
+  it('resume por producto+color sin distinguir mayúsculas, en orden de aparición', () => {
+    const lineas = [
+      { tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Verde', cantidadM2: 100 },
+      { tipoCespedId: 'p2', producto: 'Básico', color: null, cantidadM2: 20 },
+      { tipoCespedId: 'p1', producto: 'Padelgrass', color: 'VERDE', cantidadM2: 50.5 },
+      { tipoCespedId: '', producto: '', color: null, cantidadM2: 9 },
+      { tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Azul', cantidadM2: null },
+    ]
+    expect(resumenPorVariante(lineas)).toEqual([
+      { tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Verde', totalM2: 150.5, lineas: 2 },
+      { tipoCespedId: 'p2', producto: 'Básico', color: null, totalM2: 20, lineas: 1 },
+      { tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Azul', totalM2: 0, lineas: 1 },
     ])
-    expect([...duplicadas.entries()]).toEqual([[2, 0], [5, 3]])
+    expect(hayVariantesRepetidas(lineas)).toBe(true)
+    expect(hayVariantesRepetidas(lineas.slice(0, 2))).toBe(false)
   })
   it('suma totales y subtotales por producto', () => {
     const lineas = [
@@ -47,7 +56,7 @@ describe('pedidos: formulario', () => {
 })
 
 describe('pedidos: compartir', () => {
-  it('arma el texto para WhatsApp o mail', () => {
+  it('arma el texto para WhatsApp o mail (sin repetidos: sin resumen)', () => {
     const texto = textoParaCopiar({ numero: 7, fecha: '2026-12-07', proveedor: 'Sportlink', lineas: [
       { tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Verde', cantidadPedidaM2: 100.5, nota: 'para Sky Curt' },
       { tipoCespedId: 'p2', producto: 'Básico', color: null, cantidadPedidaM2: 20 },
@@ -60,36 +69,69 @@ describe('pedidos: compartir', () => {
       'Total: 120,5 m²',
     ].join('\n'))
   })
+  it('con variantes repetidas agrega el resumen por producto y color antes del total', () => {
+    const texto = textoParaCopiar({ numero: 8, fecha: '2026-12-07', proveedor: 'Sportlink', lineas: [
+      { tipoCespedId: 'p1', producto: 'Pasto Sky Curt', color: 'Verde', cantidadPedidaM2: 100, nota: 'para Sky Curt' },
+      { tipoCespedId: 'p2', producto: 'Básico', color: null, cantidadPedidaM2: 20 },
+      { tipoCespedId: 'p1', producto: 'Pasto Sky Curt', color: 'Verde', cantidadPedidaM2: 50, nota: 'para Pérez' },
+    ] })
+    expect(texto).toBe([
+      'Pedido N° 8 – 07/12/2026 – Sportlink',
+      '- Pasto Sky Curt Verde: 100 m² (para Sky Curt)',
+      '- Básico: 20 m²',
+      '- Pasto Sky Curt Verde: 50 m² (para Pérez)',
+      'Resumen:',
+      '- Pasto Sky Curt Verde: 150 m²',
+      '- Básico: 20 m²',
+      'Total: 170 m²',
+    ].join('\n'))
+  })
 })
 
 describe('pedidos: recepción', () => {
   const detalle = [
-    { tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Verde', cantidadPedidaM2: 100, nota: 'Sky' },
-    { tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Azul', cantidadPedidaM2: 50 },
-    { tipoCespedId: 'p2', producto: 'Básico', color: null, cantidadPedidaM2: 30 },
+    { id: 'l1', tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Verde', cantidadPedidaM2: 100, nota: 'para Sky Curt' },
+    { id: 'l2', tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Verde', cantidadPedidaM2: 50, nota: 'para Pérez' },
+    { id: 'l3', tipoCespedId: 'p2', producto: 'Básico', color: null, cantidadPedidaM2: 30 },
+    { id: 'l4', tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Negro', cantidadPedidaM2: 0, cantidadRecibidaM2: 5 },
   ]
-  it('precarga lo pedido como recibido', () => {
+  it('precarga una fila por línea pedida, con su id y su nota', () => {
     const lineas = precargarRecepcion(detalle)
-    expect(lineas.map(x => [x.producto, x.color, x.pedidoM2, x.recibidoM2])).toEqual([
-      ['Padelgrass', 'Verde', 100, 100], ['Padelgrass', 'Azul', 50, 50], ['Básico', null, 30, 30]])
+    expect(lineas.map(x => [x.lineaId, x.color, x.nota, x.pedidoM2, x.recibidoM2])).toEqual([
+      ['l1', 'Verde', 'para Sky Curt', 100, 100], ['l2', 'Verde', 'para Pérez', 50, 50], ['l3', null, null, 30, 30]])
     expect(calcularDiferencias(lineas).every(x => x.tipo === 'igual')).toBe(true)
     expect(resumenDiferencias(calcularDiferencias(lineas))).toEqual([])
   })
-  it('calcula faltantes, sobrantes y productos no pedidos, sumando renglones repetidos', () => {
+  it('calcula las diferencias por línea aunque se repita la variante, con la nota en el resumen', () => {
     const lineas = precargarRecepcion(detalle)
     lineas[0]!.recibidoM2 = 80
-    lineas[1]!.recibidoM2 = 0
-    lineas.push({ key: 9, tipoCespedId: 'p1', producto: 'Padelgrass', color: 'verde', pedidoM2: 0, recibidoM2: 30 })
-    lineas.push({ key: 10, tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Negro', pedidoM2: 0, recibidoM2: 12.5 })
-    lineas[2]!.recibidoM2 = 25
+    lineas[2]!.recibidoM2 = 0
+    lineas.push({ key: 9, lineaId: null, tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Verde', pedidoM2: 0, recibidoM2: 7 })
+    lineas.push({ key: 10, lineaId: null, tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Azul', pedidoM2: 0, recibidoM2: 12.5 })
     const diferencias = calcularDiferencias(lineas)
-    expect(diferencias.map(x => [x.color, x.diferenciaM2, x.tipo])).toEqual([
-      ['Verde', 10, 'sobrante'], ['Azul', -50, 'faltante'], [null, -5, 'faltante'], ['Negro', 12.5, 'sobrante']])
+    expect(diferencias.map(x => [x.lineaId, x.diferenciaM2, x.tipo])).toEqual([
+      ['l1', -20, 'faltante'], ['l2', 0, 'igual'], ['l3', -30, 'faltante'], [null, 7, 'sobrante'], [null, 12.5, 'sobrante']])
     expect(resumenDiferencias(diferencias)).toEqual([
-      'Faltan 50 m² de Padelgrass Azul', 'Faltan 5 m² de Básico',
-      'Sobran 10 m² de Padelgrass Verde', 'Sobran 12,5 m² de Padelgrass Negro (no estaba pedido)'])
+      'Faltan 20 m² de Padelgrass Verde (para Sky Curt)', 'Faltan 30 m² de Básico',
+      'Sobran 7 m² de Padelgrass Verde (no estaba pedido)', 'Sobran 12,5 m² de Padelgrass Azul (no estaba pedido)'])
+  })
+  it('distingue en el resumen dos faltantes de la misma variante por su nota', () => {
+    const lineas = precargarRecepcion(detalle)
+    lineas[0]!.recibidoM2 = 90; lineas[1]!.recibidoM2 = 40
+    expect(resumenDiferencias(calcularDiferencias(lineas))).toEqual([
+      'Faltan 10 m² de Padelgrass Verde (para Sky Curt)', 'Faltan 10 m² de Padelgrass Verde (para Pérez)'])
+  })
+  it('arma el cuerpo con pedidoLineaId: líneas del pedido siempre, agregadas solo con cantidad', () => {
+    const lineas = precargarRecepcion(detalle)
+    lineas[1]!.recibidoM2 = 0
+    lineas.push({ key: 9, lineaId: null, tipoCespedId: 'p1', producto: 'Padelgrass', color: 'Verde', pedidoM2: 0, recibidoM2: 7 })
+    lineas.push({ key: 10, lineaId: null, tipoCespedId: 'p2', producto: 'Básico', color: '', pedidoM2: 0, recibidoM2: 0 })
     expect(cuerpoRecepcion(lineas)).toEqual([
-      { tipoCespedId: 'p1', color: 'Verde', cantidadM2: 80 }, { tipoCespedId: 'p2', color: null, cantidadM2: 25 },
-      { tipoCespedId: 'p1', color: 'verde', cantidadM2: 30 }, { tipoCespedId: 'p1', color: 'Negro', cantidadM2: 12.5 }])
+      { pedidoLineaId: 'l1', tipoCespedId: 'p1', color: 'Verde', cantidadM2: 100 },
+      { pedidoLineaId: 'l2', tipoCespedId: 'p1', color: 'Verde', cantidadM2: 0 },
+      { pedidoLineaId: 'l3', tipoCespedId: 'p2', color: null, cantidadM2: 30 },
+      { pedidoLineaId: null, tipoCespedId: 'p1', color: 'Verde', cantidadM2: 7 }])
+    expect(hayCantidadRecibida(lineas)).toBe(true)
+    expect(hayCantidadRecibida(lineas.map(x => ({ ...x, recibidoM2: 0 })))).toBe(false)
   })
 })
