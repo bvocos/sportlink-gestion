@@ -26,7 +26,7 @@ public static class CuotaEndpoints
     internal static string? ValidatePayment(decimal importe, decimal saldoPendiente)
     {
         if (importe <= 0) return "El importe debe ser mayor a cero.";
-        if (importe > saldoPendiente) return $"El pago no puede superar el saldo pendiente de {saldoPendiente:C}.";
+        if (importe > saldoPendiente) return FormatoArgentina.Texto($"El pago no puede superar el saldo pendiente de USD {saldoPendiente:N2}.");
         return null;
     }
     internal static string? ValidateCancellation(decimal importePagado, decimal importePactado)
@@ -544,7 +544,7 @@ internal static class CuotaReciboPdf
                 else
                 {
                     var exchangeText = d.Pago.MonedaCobro == MonedaCaja.ARS
-                        ? $"Cobrado en pesos: ARS {d.Pago.ImporteMonedaCobro:N2} (cotización {d.Pago.CotizacionAplicada:N4})"
+                        ? FormatoArgentina.Texto($"Cobrado en pesos: ARS {d.Pago.ImporteMonedaCobro:N2} (cotización {d.Pago.CotizacionAplicada:N4})")
                         : Cotizacion(d.Pago.CotizacionDolarBlueVenta);
                     main.Item().BorderBottom(1).BorderColor(Colors.Grey.Lighten1)
                         .Padding(5).Text(exchangeText).FontSize(8);

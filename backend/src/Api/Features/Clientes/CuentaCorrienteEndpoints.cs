@@ -200,9 +200,9 @@ public static class CuentaCorrienteEndpoints
             {
                 c.Spacing(8); c.Item().Text($"Cliente: {client.RazonSocial ?? $"{client.Nombre} {client.Apellido}"}").Bold();
                 c.Item().Text($"Fecha de emisión: {FechaArgentina.Hoy():dd/MM/yyyy}");
-                c.Item().Text($"Saldo de ventas: USD {json.GetProperty("resumen").GetProperty("saldoVentasUsd").GetDecimal():N2}");
-                c.Item().Text($"Cuotas pendientes: USD {json.GetProperty("resumen").GetProperty("cuotasPendientesUsd").GetDecimal():N2}");
-                c.Item().Text($"TOTAL ADEUDADO: USD {json.GetProperty("resumen").GetProperty("deudaTotalUsd").GetDecimal():N2}").Bold().FontSize(14);
+                c.Item().Text(FormatoArgentina.Texto($"Saldo de ventas: USD {json.GetProperty("resumen").GetProperty("saldoVentasUsd").GetDecimal():N2}"));
+                c.Item().Text(FormatoArgentina.Texto($"Cuotas pendientes: USD {json.GetProperty("resumen").GetProperty("cuotasPendientesUsd").GetDecimal():N2}"));
+                c.Item().Text(FormatoArgentina.Texto($"TOTAL ADEUDADO: USD {json.GetProperty("resumen").GetProperty("deudaTotalUsd").GetDecimal():N2}")).Bold().FontSize(14);
                 c.Item().Text("Documento informativo. No válido como factura.").FontColor(Colors.Grey.Darken1);
             });
         })).GeneratePdf();

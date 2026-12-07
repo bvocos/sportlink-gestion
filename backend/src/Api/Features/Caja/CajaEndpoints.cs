@@ -23,12 +23,12 @@ public static class CajaEndpoints
     internal static string? ValidateWithdrawal(TipoMovimiento tipo, decimal monto, decimal saldo, MonedaCaja moneda = MonedaCaja.USD) =>
         tipo == TipoMovimiento.Retiro && monto > saldo
             ? moneda == MonedaCaja.ARS
-                ? $"El retiro supera los pesos disponibles en caja ({saldo:N2})."
-                : $"El retiro supera los dólares disponibles en caja ({saldo:N2})."
+                ? FormatoArgentina.Texto($"El retiro supera los pesos disponibles en caja ({saldo:N2}).")
+                : FormatoArgentina.Texto($"El retiro supera los dólares disponibles en caja ({saldo:N2}).")
             : null;
 
     internal static string RetiroSuperaSaldo(string caja, decimal saldo) =>
-        $"El retiro supera el saldo disponible en {caja} ({saldo:N2}).";
+        FormatoArgentina.Texto($"El retiro supera el saldo disponible en {caja} ({saldo:N2}).");
 
     public static void MapCajaEndpoints(this IEndpointRouteBuilder app)
     {
@@ -366,7 +366,7 @@ public static class CajaEndpoints
         if (!request.Activa)
         {
             if (cuenta.EsPredeterminada) return Results.Conflict(new { message = "Una caja predeterminada no se puede desactivar." });
-            if (saldo != 0) return Results.Conflict(new { message = $"La caja tiene saldo ({saldo:N2}). Transferilo a otra caja antes de desactivarla." });
+            if (saldo != 0) return Results.Conflict(new { message = FormatoArgentina.Texto($"La caja tiene saldo ({saldo:N2}). Transferilo a otra caja antes de desactivarla.") });
         }
         cuenta.Activa = request.Activa;
         await db.SaveChangesAsync(ct);

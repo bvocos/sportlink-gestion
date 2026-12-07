@@ -145,7 +145,7 @@ public static class CobroVentaEndpoints
             var collected = await db.CobrosVenta.Where(x => x.VentaId == id && !x.Anulado).SumAsync(x => (decimal?)x.ImporteUsd, ct) ?? 0m;
             var balance = VentaSaldo.Calcular(sale.PrecioTotal, sale.MontoEntrega, collected);
             if (request.ImporteUsd > balance)
-                return Results.Conflict(new { message = $"El cobro supera el saldo pendiente de USD {balance:N2}." });
+                return Results.Conflict(new { message = FormatoArgentina.Texto($"El cobro supera el saldo pendiente de USD {balance:N2}.") });
             // La caja es la fuente única de numeración porque cuotas y cobros de ventas comparten
             // la secuencia por sucursal. Serializable + el índice único resuelven la concurrencia.
             var lastNumber = await db.MovimientosCaja.Where(x => x.SucursalId == sale.SucursalId && x.NumeroRecibo != null)
