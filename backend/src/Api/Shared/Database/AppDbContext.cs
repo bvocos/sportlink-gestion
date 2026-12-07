@@ -340,16 +340,8 @@ public static class SeedData
         if (!await db.Configuraciones.AnyAsync()) db.Configuraciones.Add(new Configuracion { Clave = "UmbralMuyRentable", ValorDecimal = .30m });
         if (!await db.Usuarios.AnyAsync()) { var admin = new Usuario { Nombre = "Administrador", NombreUsuario = "admin", Rol = "Administrador", PermisosJson = "[]", DebeCambiarPassword = true }; var hasher = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.IPasswordHasher<Usuario>>(); admin.PasswordHash = hasher.HashPassword(admin, "Admin123!"); db.Usuarios.Add(admin); }
         await db.SaveChangesAsync();
-        var usuarios = await db.Usuarios.ToListAsync();
-        var permisosActualizados = false;
-        foreach (var usuario in usuarios)
-        {
-            using var permisosJson = JsonDocument.Parse(string.IsNullOrWhiteSpace(usuario.PermisosJson) ? "[]" : usuario.PermisosJson);
-            if (permisosJson.RootElement.ValueKind != JsonValueKind.Array) continue;
-            usuario.PermisosJson = JsonSerializer.Serialize(PermisosMatriz.DesdeJson(usuario.PermisosJson));
-            permisosActualizados = true;
-        }
-        if (permisosActualizados) await db.SaveChangesAsync();
+        // Permisos: convierte el formato legacy y copia el acceso a las acciones que se separaron (idempotente).
+        await PermisosCatalogMigration.RunAsync(db, scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Api.Features.Auth.PermisosCatalogMigration"));
     }
 
     internal static readonly Guid SanFranciscoDepositoId = Guid.Parse("7a100000-0000-0000-0000-000000000001");
