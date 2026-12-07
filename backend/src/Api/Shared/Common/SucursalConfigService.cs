@@ -8,6 +8,15 @@ public static class SucursalConfigService
     public const string ImportacionesDeshabilitadas = "Esta sucursal no trabaja con importaciones.";
     public const string DepositoSinControlDeStock = "Este depósito no controla stock.";
     public const string DepositoSinCodigoImportacion = "Este depósito no trabaja con código de importación.";
+    public const string PedidosDeshabilitados = "El módulo de pedidos no está habilitado para esta sucursal.";
+    public const string PedidosSoloSinImportaciones = "Por ahora los pedidos solo están disponibles para sucursales que no trabajan con importaciones.";
+
+    /// <summary>Si la sucursal usa el módulo de pedidos. Sucursal inexistente → false.</summary>
+    public static async Task<bool> UsaPedidos(AppDbContext db, Guid sucursalId, CancellationToken ct = default) =>
+        await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId).Select(x => x.UsaPedidos).SingleOrDefaultAsync(ct);
+
+    /// <summary>Primera versión: los pedidos ingresan stock por variante, sin código de importación.</summary>
+    public static bool PedidosCompatibles(bool usaPedidos, bool usaImportaciones) => !usaPedidos || !usaImportaciones;
 
     /// <summary>
     /// Si el depósito controla stock. Se resuelve siempre desde el depósito (el administrador puede no tener

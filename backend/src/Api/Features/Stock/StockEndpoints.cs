@@ -162,7 +162,7 @@ public static class StockEndpoints
         if (desde.HasValue) query = query.Where(x => x.Fecha >= desde.Value.Date);
         if (hasta.HasValue) { var end = hasta.Value.Date.AddDays(1); query = query.Where(x => x.Fecha < end); }
         var total = await query.CountAsync(ct);
-        var items = await query.OrderByDescending(x => x.Fecha).Skip((page - 1) * pageSize).Take(pageSize).Select(x => new { x.Id, x.DepositoId, depositoNombre = x.Deposito.Nombre, x.TipoCespedId, tipoCespedNombre = x.TipoCesped.Nombre, x.Color, tipo = x.Tipo == TipoMovimientoStock.AjusteSalida ? TipoMovimientoStock.Ajuste : x.Tipo, x.CantidadM2, cantidadConSigno = x.Tipo == TipoMovimientoStock.SalidaPorVenta || x.Tipo == TipoMovimientoStock.AjusteSalida ? -x.CantidadM2 : x.CantidadM2, x.Fecha, x.Usuario, x.Observaciones, x.VentaId }).ToListAsync(ct);
+        var items = await query.OrderByDescending(x => x.Fecha).Skip((page - 1) * pageSize).Take(pageSize).Select(x => new { x.Id, x.DepositoId, depositoNombre = x.Deposito.Nombre, x.TipoCespedId, tipoCespedNombre = x.TipoCesped.Nombre, x.Color, tipo = x.Tipo == TipoMovimientoStock.AjusteSalida ? TipoMovimientoStock.Ajuste : x.Tipo, x.CantidadM2, cantidadConSigno = x.Tipo == TipoMovimientoStock.SalidaPorVenta || x.Tipo == TipoMovimientoStock.AjusteSalida ? -x.CantidadM2 : x.CantidadM2, x.Fecha, x.Usuario, x.Observaciones, x.VentaId, x.PedidoId, pedidoNumero = x.Pedido != null ? (int?)x.Pedido.Numero : null }).ToListAsync(ct);
         return Results.Ok(new { items, total, page, pageSize, totalPages = (int)Math.Ceiling(total / (double)pageSize) });
     }
 
@@ -411,18 +411,10 @@ public static class StockEndpoints
 
     private static object LotDto(LoteStock lot, string depositName, string productName) => new { lot.Id, lot.DepositoId, depositoNombre = depositName, lot.TipoCespedId, tipoCespedNombre = productName, lot.Color, lot.FechaIngreso, lot.Usuario, lot.Observaciones, lot.VentaId, lot.Estado, cantidadM2 = lot.Rollos.Sum(x => x.CantidadM2), rollos = lot.Rollos.OrderBy(x => x.Posicion).Select(x => new { x.Id, x.Posicion, x.CodigoBarra, x.CantidadM2 }) };
     private static string[] DeserializeColors(string json) => JsonSerializer.Deserialize<string[]>(json) ?? [];
-    private static (string? Color, string? Error) NormalizeBucketColor(TipoCesped product, Guid? importacionId, string? requested, bool usaImportaciones = true)
-    {
-        if (usaImportaciones && (!product.EsImportado || !importacionId.HasValue)) return (null, null);
-        var colors = DeserializeColors(product.ColoresJson);
-        if (colors.Length == 0) return (null, null);
-        var color = colors.FirstOrDefault(x => string.Equals(x, requested?.Trim(), StringComparison.OrdinalIgnoreCase));
-        return color is null ? (null, $"Seleccioná un color configurado para {product.Nombre}.") : (color, null);
-    }
-    private static async Task<IResult?> RejectIfNoStockControl(AppDbContext db, Guid depositoId, CancellationToken ct) =>
-        await SucursalConfigService.ControlaStock(db, depositoId, ct)
-            ? null
-            : Results.Conflict(new { message = SucursalConfigService.DepositoSinControlDeStock });
+    private static (string? Color, string? Error) NormalizeBucketColor(TipoCesped product, Guid? importacionId, string? requested, bool usaImportaciones = true) =>
+        StockColorRules.NormalizeBucketColor(product, importacionId, requested, usaImportaciones);
+    private static Task<IResult?> RejectIfNoStockControl(AppDbContext db, Guid depositoId, CancellationToken ct) =>
+        StockColorRules.RejectIfNoStockControl(db, depositoId, ct);
 
     private static string UserName(ClaimsPrincipal user) => user.Identity?.Name ?? user.FindFirstValue("usuario") ?? "sistema";
 }

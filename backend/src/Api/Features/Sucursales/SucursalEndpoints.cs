@@ -15,7 +15,7 @@ public record SucursalRequest(string Nombre, Guid? DepositoPropioId, int? PuntoV
     string? Telefono = null, string? Email = null, DateOnly? InicioActividades = null,
     string? IngresosBrutos = null, bool UsaImportaciones = true, bool? UsaCuentasCaja = null,
     string? PresupuestoTextoFinanciacion = null, string? PresupuestoTextoEntrega = null,
-    string? PresupuestoTextoGarantia = null, string? PresupuestoTextoValidez = null);
+    string? PresupuestoTextoGarantia = null, string? PresupuestoTextoValidez = null, bool? UsaPedidos = null);
 public record EstadoMaestroRequest(bool Activo);
 
 public static class SucursalEndpoints
@@ -56,14 +56,15 @@ public static class SucursalEndpoints
         string? Telefono, string? Email, DateOnly? InicioActividades, string? IngresosBrutos,
         int UsuariosAsignados, bool TieneLogo, DateTimeOffset? LogoActualizado, bool UsaImportaciones, bool UsaCuentasCaja,
         string? PresupuestoTextoFinanciacion, string? PresupuestoTextoEntrega,
-        string? PresupuestoTextoGarantia, string? PresupuestoTextoValidez);
+        string? PresupuestoTextoGarantia, string? PresupuestoTextoValidez, bool UsaPedidos);
     private static SucursalResponse SucursalDto(Sucursal x, int usuariosAsignados = 0,
         bool tieneLogo = false, DateTimeOffset? logoActualizado = null) => new(
         x.Id, x.Nombre, x.DepositoPropioId, x.DepositoPropio.Nombre, x.PuntoVentaAfip,
         x.Activo, x.RazonSocial, x.Cuit, x.CondicionIva, x.DomicilioFiscal, x.Localidad,
         x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, usuariosAsignados,
         tieneLogo, logoActualizado, x.UsaImportaciones, x.UsaCuentasCaja,
-        x.PresupuestoTextoFinanciacion, x.PresupuestoTextoEntrega, x.PresupuestoTextoGarantia, x.PresupuestoTextoValidez);
+        x.PresupuestoTextoFinanciacion, x.PresupuestoTextoEntrega, x.PresupuestoTextoGarantia, x.PresupuestoTextoValidez,
+        x.UsaPedidos);
     private static string? Clean(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
     internal static string? NormalizeCuit(string? value)
     {
@@ -125,6 +126,8 @@ public static class SucursalEndpoints
         x.UsaImportaciones = r.UsaImportaciones;
         // null = no cambiar (clientes anteriores a las cajas).
         if (r.UsaCuentasCaja.HasValue) x.UsaCuentasCaja = r.UsaCuentasCaja.Value;
+        // null = no cambiar (clientes anteriores a los pedidos).
+        if (r.UsaPedidos.HasValue) x.UsaPedidos = r.UsaPedidos.Value;
         // Textos del presupuesto: null = no cambiar (clientes que no los envían); vacío o en blanco = volver al texto estándar.
         if (r.PresupuestoTextoFinanciacion is not null) x.PresupuestoTextoFinanciacion = SucursalTextosPresupuesto.Normalize(r.PresupuestoTextoFinanciacion);
         if (r.PresupuestoTextoEntrega is not null) x.PresupuestoTextoEntrega = SucursalTextosPresupuesto.Normalize(r.PresupuestoTextoEntrega);
@@ -213,7 +216,8 @@ public static class SucursalEndpoints
                 x.Activo, x.RazonSocial, x.Cuit, x.CondicionIva, x.DomicilioFiscal, x.Localidad,
                 x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, x.Usuarios.Count,
                 x.Logo != null, x.Logo == null ? null : x.Logo.UpdatedAt, x.UsaImportaciones, x.UsaCuentasCaja,
-                x.PresupuestoTextoFinanciacion, x.PresupuestoTextoEntrega, x.PresupuestoTextoGarantia, x.PresupuestoTextoValidez))
+                x.PresupuestoTextoFinanciacion, x.PresupuestoTextoEntrega, x.PresupuestoTextoGarantia, x.PresupuestoTextoValidez,
+                x.UsaPedidos))
             .ToListAsync(ct);
     private static async Task<IResult?> CommonValidation(SucursalRequest r, Guid? except, AppDbContext db, CancellationToken ct)
     {
@@ -225,9 +229,13 @@ public static class SucursalEndpoints
             return Results.Conflict(new { message = "Ya existe una sucursal con ese CUIT y punto de venta." });
         return null;
     }
+    private static IResult? ValidatePedidos(bool usaPedidos, bool usaImportaciones) =>
+        SucursalConfigService.PedidosCompatibles(usaPedidos, usaImportaciones) ? null
+            : Results.ValidationProblem(new Dictionary<string, string[]> { ["usaPedidos"] = [SucursalConfigService.PedidosSoloSinImportaciones] });
     private static async Task<IResult> CreateSucursal(SucursalRequest r, AppDbContext db, CancellationToken ct)
     {
         var invalid = await CommonValidation(r, null, db, ct); if (invalid is not null) return invalid;
+        if (ValidatePedidos(r.UsaPedidos ?? false, r.UsaImportaciones) is { } pedidos) return pedidos;
         var strategy = db.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>
         {
@@ -263,6 +271,7 @@ public static class SucursalEndpoints
         var x = await db.Sucursales.Include(s => s.DepositoPropio).SingleOrDefaultAsync(s => s.Id == id, ct); if (x is null) return Results.NotFound();
         if (id == HistoricalSucursalId) return Results.Conflict(new { message = "La sucursal histórica no puede editarse fiscalmente." });
         var invalid = await CommonValidation(r, id, db, ct); if (invalid is not null) return invalid;
+        if (ValidatePedidos(r.UsaPedidos ?? x.UsaPedidos, r.UsaImportaciones) is { } pedidos) return pedidos;
         if (r.DepositoPropioId.HasValue && r.DepositoPropioId != x.DepositoPropioId)
         {
             var d = await db.Depositos.SingleOrDefaultAsync(d => d.Id == r.DepositoPropioId && d.Activo, ct);

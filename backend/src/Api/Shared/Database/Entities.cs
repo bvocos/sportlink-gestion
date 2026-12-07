@@ -18,6 +18,7 @@ public enum MonedaCaja { USD = 0, ARS = 1 }
 public enum TipoCuentaCaja { Efectivo = 0, Banco = 1 }
 public enum EstadoLoteStock { Disponible, Vendido }
 public enum EstadoPresupuesto { Borrador, Enviado, Aceptado, Rechazado, Vencido }
+public enum EstadoPedido { Abierto, Enviado, Recibido, Cancelado }
 public sealed class Deposito : AuditableEntity
 {
     public Guid? SucursalId { get; set; }
@@ -52,6 +53,8 @@ public sealed class Sucursal : AuditableEntity
     public bool UsaImportaciones { get; set; } = true;
     /// <summary>true = la sucursal trabaja con varias cajas (efectivo, bancos). false = solo las dos predeterminadas.</summary>
     public bool UsaCuentasCaja { get; set; }
+    /// <summary>true = la sucursal usa el módulo de Pedidos (por ahora solo sin importaciones). Se activa a mano.</summary>
+    public bool UsaPedidos { get; set; }
     // Textos opcionales del PDF de presupuesto. null = se usa el texto estándar (ver PresupuestoPdf).
     public string? PresupuestoTextoFinanciacion { get; set; }
     public string? PresupuestoTextoEntrega { get; set; }
@@ -256,6 +259,36 @@ public sealed class MovimientoStock : AuditableEntity
     public Guid? ImportacionId { get; set; }
     public Importacion? Importacion { get; set; }
     public string? Color { get; set; }
+    /// <summary>Pedido del que proviene el ingreso (recepción de pedido). null para el resto de los movimientos.</summary>
+    public Guid? PedidoId { get; set; }
+    public Pedido? Pedido { get; set; }
+}
+/// <summary>Pedido de mercadería al proveedor. Se recibe una sola vez e ingresa stock por producto y color.</summary>
+public sealed class Pedido : AuditableEntity, ISucursalScoped
+{
+    public const string ProveedorPorDefecto = "Sportlink";
+    public Guid SucursalId { get; set; } public Sucursal Sucursal { get; set; } = null!;
+    public int Numero { get; set; }
+    public DateOnly Fecha { get; set; }
+    public string Proveedor { get; set; } = ProveedorPorDefecto;
+    public string? Observaciones { get; set; }
+    public EstadoPedido Estado { get; set; } = EstadoPedido.Abierto;
+    public Guid? DepositoRecepcionId { get; set; } public Deposito? DepositoRecepcion { get; set; }
+    public DateTimeOffset? FechaEnvio { get; set; }
+    public DateTimeOffset? FechaRecepcion { get; set; }
+    public string? MotivoCancelacion { get; set; }
+    public List<PedidoLinea> Lineas { get; set; } = [];
+}
+public sealed class PedidoLinea : AuditableEntity
+{
+    public Guid PedidoId { get; set; } public Pedido Pedido { get; set; } = null!;
+    public Guid TipoCespedId { get; set; } public TipoCesped TipoCesped { get; set; } = null!;
+    public string? Color { get; set; }
+    public decimal CantidadPedidaM2 { get; set; }
+    /// <summary>null hasta recibir el pedido; 0 si no llegó.</summary>
+    public decimal? CantidadRecibidaM2 { get; set; }
+    public string? Nota { get; set; }
+    public int Orden { get; set; }
 }
 public sealed class LoteStock : AuditableEntity
 {

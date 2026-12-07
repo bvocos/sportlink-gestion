@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Text.Json;
+using Api.Shared.Common;
 using Api.Shared.Database;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -44,6 +45,7 @@ public static class AuthEndpoints
             : true;
         var usaCuentasCaja = sucursalId.HasValue
             && await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId.Value).Select(x => x.UsaCuentasCaja).SingleOrDefaultAsync(ct);
+        var usaPedidos = sucursalId.HasValue && await SucursalConfigService.UsaPedidos(db, sucursalId.Value, ct);
         return Results.Ok(new
         {
         id = user.FindFirstValue(ClaimTypes.NameIdentifier),
@@ -55,7 +57,8 @@ public static class AuthEndpoints
         sucursalId,
         sucursalNombre = user.FindFirstValue("sucursal_nombre"),
         usaImportaciones,
-        usaCuentasCaja
+        usaCuentasCaja,
+        usaPedidos
         });
     }
 
