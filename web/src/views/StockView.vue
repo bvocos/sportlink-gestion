@@ -717,7 +717,7 @@ onMounted(load)
                   </template>
                 </Column>
                 <Column field="usuario" header="Usuario" />
-                <Column header="Observaciones" body-class="cell-wrap">
+                <Column header="Observaciones" body-class="cell-wrap stock-obs">
                   <template #body="{ data }">
                     <Tag v-if="data.pedidoNumero" :value="`Pedido N° ${data.pedidoNumero}`" severity="info" class="mr-2" />{{ data.observaciones || (data.pedidoNumero ? '' : '—') }}
                   </template>
