@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Api.Features.Auth;
 
@@ -99,9 +100,9 @@ public static class AuthEndpoints
         }
     }
 
-    private static ClaimsPrincipal BuildPrincipal(Usuario user, ILogger logger)
+    /// <summary>Principal de la sesión. Lo usan el login y la validación de sesión en vivo (SesionVigente).</summary>
+    internal static ClaimsPrincipal BuildPrincipal(Usuario user)
     {
-        _ = logger;
         var permisos = user.Rol == "Administrador"
             ? PermisosMatriz.Todos()
             : PermisosMatriz.DesdeJson(user.PermisosJson);
@@ -128,7 +129,7 @@ public static class AuthEndpoints
             new AuthenticationProperties { IsPersistent = true, ExpiresUtc = DateTimeOffset.UtcNow.AddHours(12) });
 
     private static async Task<IResult> Login(LoginRequest request, AppDbContext db,
-        IPasswordHasher<Usuario> hasher, ILoggerFactory loggerFactory, HttpContext context, CancellationToken ct)
+        IPasswordHasher<Usuario> hasher, IMemoryCache cache, HttpContext context, CancellationToken ct)
     {
         var name = request.Usuario.Trim();
         var user = await db.Usuarios.Include(x => x.Sucursal)
@@ -157,13 +158,14 @@ public static class AuthEndpoints
         user.IntentosFallidos = 0;
         user.BloqueadoHasta = null;
         await db.SaveChangesAsync(ct);
-        var principal = BuildPrincipal(user, loggerFactory.CreateLogger("Api.Features.Auth.Permissions"));
+        SesionVigente.Invalidar(cache, user.Id);
+        var principal = BuildPrincipal(user);
         await SignIn(context, principal);
         return await Current(principal, db, ct);
     }
 
     private static async Task<IResult> CambiarPassword(CambiarPasswordRequest request, ClaimsPrincipal current,
-        AppDbContext db, IPasswordHasher<Usuario> hasher, ILoggerFactory loggerFactory, HttpContext context,
+        AppDbContext db, IPasswordHasher<Usuario> hasher, IMemoryCache cache, HttpContext context,
         CancellationToken ct)
     {
         if (!Guid.TryParse(current.FindFirstValue(ClaimTypes.NameIdentifier), out var id))
@@ -184,7 +186,8 @@ public static class AuthEndpoints
         user.IntentosFallidos = 0;
         user.BloqueadoHasta = null;
         await db.SaveChangesAsync(ct);
-        var principal = BuildPrincipal(user, loggerFactory.CreateLogger("Api.Features.Auth.Permissions"));
+        SesionVigente.Invalidar(cache, user.Id);
+        var principal = BuildPrincipal(user);
         await SignIn(context, principal);
         return await Current(principal, db, ct);
     }
@@ -212,7 +215,7 @@ public static class AuthEndpoints
     }
 
     private static async Task<IResult> Create(UsuarioRequest request, AppDbContext db,
-        IPasswordHasher<Usuario> hasher, CancellationToken ct)
+        IPasswordHasher<Usuario> hasher, IMemoryCache cache, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.Nombre) || string.IsNullOrWhiteSpace(request.NombreUsuario))
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["usuario"] = ["Nombre y usuario son obligatorios."] });
@@ -234,11 +237,12 @@ public static class AuthEndpoints
         user.PasswordHash = hasher.HashPassword(user, request.Password);
         db.Add(user);
         await db.SaveChangesAsync(ct);
+        SesionVigente.Invalidar(cache, user.Id);
         return Results.Created($"/api/usuarios/{user.Id}", new { user.Id });
     }
 
     private static async Task<IResult> Update(Guid id, UsuarioRequest request, ClaimsPrincipal current, AppDbContext db,
-        IPasswordHasher<Usuario> hasher, CancellationToken ct)
+        IPasswordHasher<Usuario> hasher, IMemoryCache cache, CancellationToken ct)
     {
         var user = await db.Usuarios.FindAsync([id], ct);
         if (user is null) return Results.NotFound();
@@ -267,13 +271,15 @@ public static class AuthEndpoints
             user.BloqueadoHasta = null;
         }
         await db.SaveChangesAsync(ct);
+        // Las sesiones abiertas de ese usuario toman los cambios en la próxima request.
+        SesionVigente.Invalidar(cache, id);
         return Results.NoContent();
     }
 
     internal static bool EsUsuarioActual(ClaimsPrincipal current, Guid id) =>
         Guid.TryParse(current.FindFirstValue(ClaimTypes.NameIdentifier), out var currentId) && currentId == id;
 
-    private static async Task<IResult> Delete(Guid id, ClaimsPrincipal current, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Delete(Guid id, ClaimsPrincipal current, AppDbContext db, IMemoryCache cache, CancellationToken ct)
     {
         if (EsUsuarioActual(current, id))
             return Results.Conflict(new { message = "No podés eliminar tu propio usuario." });
@@ -281,6 +287,7 @@ public static class AuthEndpoints
         if (user is null) return Results.NotFound();
         db.Remove(user);
         await db.SaveChangesAsync(ct);
+        SesionVigente.Invalidar(cache, id);
         return Results.NoContent();
     }
 }
