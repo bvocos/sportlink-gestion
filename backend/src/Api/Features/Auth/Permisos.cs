@@ -162,7 +162,7 @@ public sealed record AccionPermiso(
     string Clave, string Etiqueta, string Descripcion, IReadOnlyList<string> Requiere,
     string? HeredaDe = null, bool Sensible = false, string? RequiereFlagSucursal = null);
 
-/// <summary>Módulo del catálogo. <c>RequiereFlagSucursal</c>: usaImportaciones, usaPedidos o usaCuentasCaja.</summary>
+/// <summary>Módulo del catálogo. <c>RequiereFlagSucursal</c>: usaImportaciones, usaPedidos, usaCuentasCaja o usaSeguimientoPresupuestos.</summary>
 public sealed record ModuloPermiso(
     string Clave, string Etiqueta, string Descripcion, string Grupo, int Orden, string? RequiereFlagSucursal,
     IReadOnlyList<AccionPermiso> Acciones);
@@ -179,6 +179,7 @@ public static class Permissions
     public const string VerMontos = "verMontos";
     public const string FlagImportaciones = "usaImportaciones";
     public const string FlagPedidos = "usaPedidos";
+    public const string FlagSeguimientoPresupuestos = "usaSeguimientoPresupuestos";
     public const string FlagCuentasCaja = "usaCuentasCaja";
 
     private static AccionPermiso Ver(string descripcion, string? heredaDe = null) =>
@@ -233,7 +234,10 @@ public static class Permissions
             Ver("Ver los presupuestos y descargar el PDF."),
             Accion("presupuestos", "crear", "Crear presupuestos", "Armar presupuestos nuevos."),
             Accion("presupuestos", "editar", "Editar presupuestos", "Modificar presupuestos existentes."),
-            Accion("presupuestos", "eliminar", "Eliminar presupuestos", "Borrar presupuestos.", sensible: true)
+            Accion("presupuestos", "eliminar", "Eliminar presupuestos", "Borrar presupuestos.", sensible: true),
+            Accion("presupuestos", "seguimiento", "Seguimiento de presupuestos",
+                "Ver los recontactos pendientes a los 7 y 20 días y registrar el resultado de cada contacto",
+                heredaDe: "presupuestos.editar", flag: FlagSeguimientoPresupuestos)
         ]),
         new("entregas", "Entregas", "Agenda de las próximas entregas.", "Comercial", 70, null,
             [Ver("Ver las próximas entregas. Para marcarlas como entregadas hace falta Ventas → Marcar entregas.")]),
@@ -318,7 +322,7 @@ public static class Permissions
     private static readonly string[] Vendedor =
     [
         "dashboard.ver", "ventas.ver", "ventas.crear", "ventas.editar", "ventas.entregar", "ventas.verMontos", "entregas.ver",
-        "presupuestos.ver", "presupuestos.crear", "presupuestos.editar", "clientes.ver", "clientes.crear", "clientes.editar",
+        "presupuestos.ver", "presupuestos.crear", "presupuestos.editar", "presupuestos.seguimiento", "clientes.ver", "clientes.crear", "clientes.editar",
         "cuotas.ver", "stock.ver"
     ];
 
