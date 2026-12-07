@@ -14,7 +14,11 @@ namespace Api.Features.Pedidos;
 public sealed record PedidoLineaRequest(Guid TipoCespedId, string? Color, decimal CantidadM2, string? Nota);
 public sealed record PedidoRequest(DateOnly Fecha, string? Proveedor, string? Observaciones, IReadOnlyList<PedidoLineaRequest>? Lineas);
 public sealed record CancelarPedidoRequest(string? Motivo);
-public sealed record RecepcionPedidoLinea(Guid TipoCespedId, string? Color, decimal CantidadM2);
+/// <summary>
+/// Una fila recibida. Con PedidoLineaId corresponde a esa línea del pedido (producto y color deben coincidir);
+/// sin PedidoLineaId es un ingreso que no estaba pedido.
+/// </summary>
+public sealed record RecepcionPedidoLinea(Guid TipoCespedId, string? Color, decimal CantidadM2, Guid? PedidoLineaId = null);
 public sealed record RecepcionPedidoRequest(Guid DepositoId, string? Observaciones, IReadOnlyList<RecepcionPedidoLinea>? Lineas);
 
 /// <summary>
@@ -28,6 +32,7 @@ public static class PedidoEndpoints
     internal const string SinLineasParaEnviar = "Agregá al menos un producto antes de enviar el pedido.";
     internal const string SoloAbiertoSinEnviar = "Solo se pueden eliminar pedidos abiertos que nunca se enviaron. Podés cancelarlo.";
     internal const string SinCantidadesRecibidas = "Ingresá al menos una cantidad recibida.";
+    internal const string PedidoCambio = "El pedido cambió. Volvé a abrir la recepción.";
 
     public static void MapPedidoEndpoints(this IEndpointRouteBuilder app)
     {
@@ -65,40 +70,34 @@ public static class PedidoEndpoints
         _ => null
     };
 
-    internal static string ObservacionRecepcion(int numero, string? observaciones)
+    /// <summary>Observación del movimiento de ingreso: número de pedido, nota de la línea (para quién es) y observaciones de la recepción.</summary>
+    internal static string ObservacionRecepcion(int numero, string? observaciones, string? nota = null)
     {
-        var text = $"Recepción de pedido N° {numero}" + (string.IsNullOrWhiteSpace(observaciones) ? "" : $": {observaciones.Trim()}");
+        var text = $"Recepción de pedido N° {numero}" + (string.IsNullOrWhiteSpace(nota) ? "" : $" · {nota.Trim()}") +
+            (string.IsNullOrWhiteSpace(observaciones) ? "" : $": {observaciones.Trim()}");
         return text.Length <= 500 ? text : text[..499] + "…";
     }
 
-    /// <summary>Clave de variante (producto + color sin distinguir mayúsculas).</summary>
-    internal static (Guid, string) Clave(Guid tipoCespedId, string? color) => (tipoCespedId, (color ?? "").ToUpperInvariant());
+    /// <summary>Lo recibido en una fila de la recepción, ya validado.</summary>
+    internal sealed record LineaRecibida(Guid? PedidoLineaId, Guid TipoCespedId, string? Color, decimal Cantidad);
 
-    internal sealed record Diferencia(Guid TipoCespedId, string Producto, string? Color, decimal PedidoM2, decimal RecibidoM2)
-    {
-        public decimal DiferenciaM2 => RecibidoM2 - PedidoM2;
-    }
+    /// <summary>Producto y color (sin distinguir mayúsculas) de la fila coinciden con los de la línea del pedido.</summary>
+    internal static bool CoincideConLinea(PedidoLinea linea, Guid tipoCespedId, string? color) =>
+        linea.TipoCespedId == tipoCespedId && string.Equals(linea.Color ?? "", Clean(color) ?? "", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Aplica lo recibido sobre las líneas del pedido: cada línea toma la suma recibida de su producto+color (0 si no llegó)
-    /// y lo recibido que no estaba pedido se agrega como línea nueva con pedido 0.
+    /// Aplica lo recibido línea por línea: cada línea del pedido toma la cantidad de la fila con su id (0 si no vino),
+    /// aunque haya otras líneas con el mismo producto y color. Las filas sin id se agregan como líneas nuevas con
+    /// pedido 0, una por fila, sin fusionarse entre sí ni con las líneas pedidas.
     /// </summary>
-    internal static List<PedidoLinea> AplicarRecepcion(List<PedidoLinea> lineas, IReadOnlyDictionary<(Guid, string), (Guid TipoCespedId, string? Color, decimal Cantidad)> recibido)
+    internal static List<PedidoLinea> AplicarRecepcion(List<PedidoLinea> lineas, IReadOnlyList<LineaRecibida> recibidas)
     {
-        var agregadas = new List<PedidoLinea>();
-        var usadas = new HashSet<(Guid, string)>();
-        foreach (var linea in lineas)
-        {
-            var clave = Clave(linea.TipoCespedId, linea.Color);
-            linea.CantidadRecibidaM2 = recibido.TryGetValue(clave, out var r) ? r.Cantidad : 0m;
-            usadas.Add(clave);
-        }
+        var porLinea = recibidas.Where(x => x.PedidoLineaId.HasValue).ToDictionary(x => x.PedidoLineaId!.Value, x => x.Cantidad);
+        foreach (var linea in lineas) linea.CantidadRecibidaM2 = porLinea.GetValueOrDefault(linea.Id, 0m);
         var orden = lineas.Count == 0 ? 0 : lineas.Max(x => x.Orden) + 1;
-        foreach (var (clave, r) in recibido)
-        {
-            if (usadas.Contains(clave)) continue;
+        var agregadas = new List<PedidoLinea>();
+        foreach (var r in recibidas.Where(x => !x.PedidoLineaId.HasValue && x.Cantidad > 0))
             agregadas.Add(new PedidoLinea { TipoCespedId = r.TipoCespedId, Color = r.Color, CantidadPedidaM2 = 0, CantidadRecibidaM2 = r.Cantidad, Orden = orden++ });
-        }
         return agregadas;
     }
 
@@ -127,8 +126,8 @@ public static class PedidoEndpoints
         if (lineas.Count > MaxLineas) { errors["lineas"] = [$"El pedido admite hasta {MaxLineas} líneas."]; return ([], errors); }
         var ids = lineas.Select(x => x.TipoCespedId).Distinct().ToArray();
         var productos = await ProductosDeLaSucursal(db, user).Where(p => ids.Contains(p.Id)).ToDictionaryAsync(p => p.Id, ct);
+        // Se permiten varias líneas del mismo producto y color: cada una lleva su nota (para quién es).
         var validas = new List<LineaValida>();
-        var vistas = new Dictionary<(Guid, string), int>();
         for (var i = 0; i < lineas.Count; i++)
         {
             var l = lineas[i]; var key = $"lineas[{i}]";
@@ -145,13 +144,6 @@ public static class PedidoEndpoints
             { errors[$"{key}.tipoCespedId"] = [$"{producto.Nombre} se controla por lotes y por ahora no se puede pedir desde Pedidos."]; continue; }
             var (color, colorError) = StockColorRules.NormalizeVariantColor(producto, l.Color);
             if (colorError is not null) { errors[$"{key}.color"] = [colorError]; continue; }
-            var clave = Clave(producto.Id, color);
-            if (vistas.TryGetValue(clave, out var anterior))
-            {
-                errors[$"{key}.tipoCespedId"] = [$"{producto.Nombre}{(color is null ? "" : $" {color}")} ya está en la línea {anterior + 1}. Sumá los m² en esa línea."];
-                continue;
-            }
-            vistas[clave] = i;
             validas.Add(new LineaValida(producto.Id, color, l.CantidadM2, nota));
         }
         return (validas, errors);
@@ -315,7 +307,7 @@ public static class PedidoEndpoints
 
     private static async Task<IResult> Recibir(Guid id, RecepcionPedidoRequest r, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
     {
-        var pedido = await Visibles(db, user).AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+        var pedido = await Visibles(db, user).AsNoTracking().Include(x => x.Lineas).SingleOrDefaultAsync(x => x.Id == id, ct);
         if (pedido is null) return Results.NotFound();
         if (EstadoError(pedido.Estado) is { } estadoError) return Results.Conflict(new { message = estadoError });
 
@@ -332,7 +324,34 @@ public static class PedidoEndpoints
             else if (l.CantidadM2 > MaxCantidadM2) errors[$"lineas[{i}].cantidadM2"] = ["La cantidad es demasiado grande."];
         }
         if (errors.Count > 0) return Results.ValidationProblem(errors);
-        // Las líneas en 0 representan lo que no llegó: se ignoran.
+
+        // Filas vinculadas a una línea del pedido: la línea tiene que ser de este pedido, aparecer una sola vez y
+        // coincidir en producto y color. Un id que ya no existe significa que el pedido se editó (las líneas se reemplazan).
+        var lineasPedido = pedido.Lineas.ToDictionary(x => x.Id);
+        var ajenas = lineas.Where(l => l.PedidoLineaId is { } lid && !lineasPedido.ContainsKey(lid)).Select(l => l.PedidoLineaId!.Value).Distinct().ToArray();
+        var deOtroPedido = ajenas.Length == 0 ? [] : (await db.PedidoLineas.IgnoreQueryFilters().AsNoTracking()
+            .Where(x => ajenas.Contains(x.Id)).Select(x => x.Id).ToListAsync(ct)).ToHashSet();
+        var idsVistos = new Dictionary<Guid, int>();
+        var pedidoCambio = false;
+        for (var i = 0; i < lineas.Count; i++)
+        {
+            if (lineas[i].PedidoLineaId is not { } lid) continue;
+            var key = $"lineas[{i}].pedidoLineaId";
+            if (idsVistos.TryGetValue(lid, out var previa)) { errors[key] = [$"La línea del pedido ya figura en la fila {previa + 1} de la recepción."]; continue; }
+            idsVistos[lid] = i;
+            if (!lineasPedido.TryGetValue(lid, out var lp))
+            {
+                if (deOtroPedido.Contains(lid)) errors[key] = ["La línea no pertenece a este pedido."];
+                else pedidoCambio = true;
+                continue;
+            }
+            if (!CoincideConLinea(lp, lineas[i].TipoCespedId, lineas[i].Color))
+                errors[key] = ["El producto o el color no coinciden con la línea del pedido. Para recibir otro producto, quitá la fila y agregá una nueva."];
+        }
+        if (errors.Count > 0) return Results.ValidationProblem(errors);
+        if (pedidoCambio) return Results.Conflict(new { message = PedidoCambio });
+
+        // Las filas en 0 representan lo que no llegó: no generan ingreso (la línea del pedido queda con recibido 0).
         var conCantidad = lineas.Select((l, i) => (Linea: l, Index: i)).Where(x => x.Linea.CantidadM2 > 0).ToList();
         if (conCantidad.Count == 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["lineas"] = [SinCantidadesRecibidas] });
 
@@ -343,8 +362,8 @@ public static class PedidoEndpoints
         var ids = conCantidad.Select(x => x.Linea.TipoCespedId).Distinct().ToArray();
         var productos = await db.TiposCesped.AsNoTracking().Where(p => ids.Contains(p.Id) && p.Activo &&
             (p.DepositoId == r.DepositoId || p.Depositos.Any(d => d.DepositoId == r.DepositoId))).ToDictionaryAsync(p => p.Id, ct);
-        // Producto+color repetido en el cuerpo: se suman las cantidades (un solo ingreso por variante).
-        var recibido = new Dictionary<(Guid, string), (Guid TipoCespedId, string? Color, decimal Cantidad)>();
+        // Un ingreso por fila: las filas no se agrupan por variante, así cada línea conserva su cantidad y su nota.
+        var recibidas = new List<LineaRecibida>();
         foreach (var (l, i) in conCantidad)
         {
             if (!productos.TryGetValue(l.TipoCespedId, out var producto))
@@ -354,12 +373,10 @@ public static class PedidoEndpoints
             { errors[$"lineas[{i}].tipoCespedId"] = [$"{producto.Nombre} se controla por lotes y por ahora no se puede recibir desde Pedidos."]; continue; }
             var (color, colorError) = StockColorRules.NormalizeVariantColor(producto, l.Color);
             if (colorError is not null) { errors[$"lineas[{i}].color"] = [colorError]; continue; }
-            var clave = Clave(producto.Id, color);
-            recibido[clave] = recibido.TryGetValue(clave, out var previo)
-                ? previo with { Cantidad = previo.Cantidad + l.CantidadM2 }
-                : (producto.Id, color, l.CantidadM2);
+            recibidas.Add(new LineaRecibida(l.PedidoLineaId, producto.Id, color, l.CantidadM2));
         }
         if (errors.Count > 0) return Results.ValidationProblem(errors);
+        var idsEnviados = idsVistos.Keys.ToList();
 
         var usuario = user.Identity?.Name ?? user.FindFirstValue("usuario") ?? "sistema";
         var strategy = db.Database.CreateExecutionStrategy();
@@ -375,16 +392,20 @@ public static class PedidoEndpoints
                 await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Pedidos\" WHERE \"Id\" = {id} FOR UPDATE", ct);
                 var p = await Visibles(db, user).Include(x => x.Lineas).SingleAsync(x => x.Id == id, ct);
                 if (EstadoError(p.Estado) is { } conflicto) throw new EstadoConflict(conflicto);
+                // Revalida contra las líneas recargadas: si alguien editó el pedido entre la carga y la confirmación, no se ingresa nada.
+                var actuales = p.Lineas.ToDictionary(x => x.Id);
+                if (idsEnviados.Any(x => !actuales.ContainsKey(x)) ||
+                    recibidas.Any(x => x.PedidoLineaId is { } lid && !CoincideConLinea(actuales[lid], x.TipoCespedId, x.Color)))
+                    throw new EstadoConflict(PedidoCambio);
                 var ahora = DateTime.UtcNow;
-                var nota = ObservacionRecepcion(p.Numero, observaciones);
-                foreach (var (_, v) in recibido)
+                foreach (var v in recibidas)
                     db.MovimientosStock.Add(new MovimientoStock
                     {
                         DepositoId = r.DepositoId, TipoCespedId = v.TipoCespedId, ImportacionId = null, Color = v.Color,
-                        PedidoId = p.Id, Tipo = TipoMovimientoStock.Ingreso, CantidadM2 = v.Cantidad, Fecha = ahora,
-                        Usuario = usuario, Observaciones = nota
+                        PedidoId = p.Id, Tipo = TipoMovimientoStock.Ingreso, CantidadM2 = v.Cantidad, Fecha = ahora, Usuario = usuario,
+                        Observaciones = ObservacionRecepcion(p.Numero, observaciones, v.PedidoLineaId is { } lid ? actuales[lid].Nota : null)
                     });
-                var nuevas = AplicarRecepcion(p.Lineas, recibido);
+                var nuevas = AplicarRecepcion(p.Lineas, recibidas);
                 foreach (var linea in nuevas) { linea.PedidoId = p.Id; p.Lineas.Add(linea); db.PedidoLineas.Add(linea); }
                 p.Estado = EstadoPedido.Recibido; p.DepositoRecepcionId = r.DepositoId; p.FechaRecepcion = DateTimeOffset.UtcNow;
                 await db.SaveChangesAsync(ct);
@@ -394,17 +415,21 @@ public static class PedidoEndpoints
         }
         catch (EstadoConflict ex) { return Results.Conflict(new { message = ex.Message }); }
 
-        var p = recibidoPedido!;
-        var nombres = await db.TiposCesped.AsNoTracking().Where(x => p.Lineas.Select(l => l.TipoCespedId).Contains(x.Id))
+        var recibido = recibidoPedido!;
+        var nombres = await db.TiposCesped.AsNoTracking().Where(x => recibido.Lineas.Select(l => l.TipoCespedId).Contains(x.Id))
             .ToDictionaryAsync(x => x.Id, x => x.Nombre, ct);
-        var diferencias = p.Lineas.OrderBy(l => l.Orden)
-            .Select(l => new Diferencia(l.TipoCespedId, nombres.GetValueOrDefault(l.TipoCespedId, ""), l.Color, l.CantidadPedidaM2, l.CantidadRecibidaM2 ?? 0))
-            .Where(d => d.DiferenciaM2 != 0)
-            .Select(d => new { d.TipoCespedId, d.Producto, d.Color, pedidoM2 = d.PedidoM2, recibidoM2 = d.RecibidoM2, diferenciaM2 = d.DiferenciaM2 });
+        // Diferencias por línea (no por variante): dos líneas del mismo color con distinta nota se informan por separado.
+        var diferencias = recibido.Lineas.OrderBy(l => l.Orden)
+            .Where(l => (l.CantidadRecibidaM2 ?? 0) != l.CantidadPedidaM2)
+            .Select(l => new
+            {
+                lineaId = l.Id, l.TipoCespedId, producto = nombres.GetValueOrDefault(l.TipoCespedId, ""), l.Color, l.Nota,
+                pedidoM2 = l.CantidadPedidaM2, recibidoM2 = l.CantidadRecibidaM2 ?? 0, diferenciaM2 = (l.CantidadRecibidaM2 ?? 0) - l.CantidadPedidaM2
+            });
         return Results.Ok(new
         {
-            pedidoId = p.Id, numero = p.Numero, totalM2 = recibido.Values.Sum(x => x.Cantidad),
-            lineasIngresadas = recibido.Count, diferencias
+            pedidoId = recibido.Id, numero = recibido.Numero, totalM2 = recibidas.Sum(x => x.Cantidad),
+            lineasIngresadas = recibidas.Count, diferencias
         });
     }
 
@@ -433,6 +458,17 @@ internal static class PedidoPdf
     private const string Green = "#173F32";
     private static readonly CultureInfo Argentina = CultureInfo.GetCultureInfo("es-AR");
     internal static string M2(decimal value) => $"{value.ToString("N2", Argentina)} m²";
+
+    /// <summary>
+    /// Totales por producto y color, en orden de primera aparición. Vacío si ninguna variante se repite:
+    /// en ese caso el PDF no muestra el cuadro de resumen.
+    /// </summary>
+    internal static IReadOnlyList<(string Producto, string? Color, decimal TotalM2)> ResumenPorVariante(IEnumerable<PedidoLinea> lineas)
+    {
+        var grupos = lineas.GroupBy(l => (l.TipoCespedId, (l.Color ?? "").ToUpperInvariant())).ToList();
+        if (!grupos.Any(g => g.Count() > 1)) return [];
+        return grupos.Select(g => (g.First().TipoCesped?.Nombre ?? "", g.First().Color, g.Sum(x => x.CantidadPedidaM2))).ToList();
+    }
 
     internal static byte[] Generate(Pedido p, SucursalBranding branding)
     {
@@ -476,6 +512,28 @@ internal static class PedidoPdf
                     }
                 });
                 c.Item().AlignRight().Text($"Total: {M2(lineas.Sum(l => l.CantidadPedidaM2))}").FontSize(11).Bold().FontColor(Green);
+                var resumen = ResumenPorVariante(lineas);
+                if (resumen.Count > 0)
+                {
+                    c.Item().PaddingTop(6).Text("Resumen por producto y color").FontSize(10).Bold().FontColor(Green);
+                    c.Item().Table(t =>
+                    {
+                        t.ColumnsDefinition(x => { x.RelativeColumn(3); x.RelativeColumn(2); x.RelativeColumn(1.4f); x.RelativeColumn(3); });
+                        t.Header(h =>
+                        {
+                            foreach (var s in new[] { "Producto", "Color", "Total" })
+                                h.Cell().Background(Green).Padding(5).Text(s).FontColor(Colors.White).Bold();
+                            h.Cell();
+                        });
+                        foreach (var (producto, color, total) in resumen)
+                        {
+                            t.Cell().BorderBottom(1).BorderColor("#DDE5DF").Padding(5).Text(producto);
+                            t.Cell().BorderBottom(1).BorderColor("#DDE5DF").Padding(5).Text(color ?? "—");
+                            t.Cell().BorderBottom(1).BorderColor("#DDE5DF").Padding(5).AlignRight().Text(M2(total)).Bold();
+                            t.Cell();
+                        }
+                    });
+                }
             });
             var footer = string.Join(" · ", new[] { branding.RazonSocial, branding.Domicilio, branding.Telefono, branding.Email }
                 .Where(x => !string.IsNullOrWhiteSpace(x)));
