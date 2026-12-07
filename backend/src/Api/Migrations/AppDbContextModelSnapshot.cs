@@ -1006,6 +1006,22 @@ namespace Api.Migrations
                         .HasMaxLength(150)
                         .HasColumnType("citext");
 
+                    b.Property<string>("PresupuestoTextoEntrega")
+                        .HasMaxLength(200)
+                        .HasColumnType("citext");
+
+                    b.Property<string>("PresupuestoTextoFinanciacion")
+                        .HasMaxLength(400)
+                        .HasColumnType("citext");
+
+                    b.Property<string>("PresupuestoTextoGarantia")
+                        .HasMaxLength(200)
+                        .HasColumnType("citext");
+
+                    b.Property<string>("PresupuestoTextoValidez")
+                        .HasMaxLength(100)
+                        .HasColumnType("citext");
+
                     b.Property<int?>("PuntoVentaAfip")
                         .HasColumnType("integer");
 

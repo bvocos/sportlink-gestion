@@ -8,11 +8,13 @@ import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
 import Select from 'primevue/select'
 import Tag from 'primevue/tag'
+import Textarea from 'primevue/textarea'
 import ToggleSwitch from 'primevue/toggleswitch'
 import { http, apiErrorMessage } from '@/shared/api/httpClient'
 import { confirmAction, notify } from '@/shared/uiFeedback'
 import { branchContext } from '@/branchContext'
 import { normalizeCuit, readAndValidateSucursalLogoDimensions, validateSucursalForm, validateSucursalLogo } from '@/sucursalValidation'
+import { normalizePresupuestoTexto, presupuestoTextos, validatePresupuestoTextos } from '@/presupuestoTextos'
 
 const items = ref<any[]>([])
 const loading = ref(false)
@@ -30,7 +32,8 @@ const isHistorical = (x: any) => String(x.id).toLowerCase() === historicalSucurs
 const blank = () => ({ nombre: '', nombreDeposito: '', depositoPropioId: null as string | null,
   razonSocial: '', cuit: '', condicionIva: null as string | null, domicilioFiscal: '',
   localidad: '', telefono: '', email: '', inicioActividades: '', ingresosBrutos: '',
-  puntoVentaAfip: null as number | null, activo: true, tieneLogo: false, usaImportaciones: true, usaCuentasCaja: false })
+  puntoVentaAfip: null as number | null, activo: true, tieneLogo: false, usaImportaciones: true, usaCuentasCaja: false,
+  presupuestoTextoFinanciacion: '', presupuestoTextoEntrega: '', presupuestoTextoGarantia: '', presupuestoTextoValidez: '' })
 const form = ref(blank())
 
 async function load() {
@@ -45,7 +48,9 @@ function openCreate() { releaseLogoPreview(); logoFile.value = null; logoError.v
 async function openEdit(x: any) {
   releaseLogoPreview(); logoFile.value = null; logoError.value = ''
   editingId.value = x.id
-  form.value = { ...blank(), ...x, inicioActividades: x.inicioActividades || '', nombreDeposito: '' }
+  form.value = { ...blank(), ...x, inicioActividades: x.inicioActividades || '', nombreDeposito: '',
+    presupuestoTextoFinanciacion: x.presupuestoTextoFinanciacion || '', presupuestoTextoEntrega: x.presupuestoTextoEntrega || '',
+    presupuestoTextoGarantia: x.presupuestoTextoGarantia || '', presupuestoTextoValidez: x.presupuestoTextoValidez || '' }
   errors.value = {}; error.value = ''; showForm.value = true
   await loadStoredLogo(x.id, x.tieneLogo)
 }
@@ -88,7 +93,8 @@ function readBackendErrors(e: any) {
   else error.value = data?.message || apiErrorMessage(e, 'No se pudo guardar la sucursal.')
 }
 async function save() {
-  errors.value = validateSucursalForm(form.value)
+  if (saving.value) return
+  errors.value = { ...validateSucursalForm(form.value), ...validatePresupuestoTextos(form.value) }
   error.value = ''
   if (Object.keys(errors.value).length) return
   saving.value = true
@@ -130,6 +136,7 @@ async function remove(x: any) {
   try { await http.delete('/sucursales/' + x.id); await load(); branchContext.notifyChanged(); notify('Sucursal eliminada.', 'success') }
   catch (e) { notify(apiErrorMessage(e, 'No se pudo eliminar. Desactivala si tiene datos asociados.'), 'error') }
 }
+const textoLength = (value: string) => normalizePresupuestoTexto(value).length
 const incomplete = (x: any) => !x.cuit || !x.puntoVentaAfip || !x.razonSocial
 onMounted(load)
 onBeforeUnmount(releaseLogoPreview)
@@ -281,6 +288,39 @@ onBeforeUnmount(releaseLogoPreview)
           </div>
         </section>
 
+        <section class="inline-form-block">
+          <header class="inline-form-block-head">
+            <span>5. Textos del presupuesto</span>
+          </header>
+          <p class="textos-intro text-color-secondary">
+            Reemplazan textos del PDF de presupuesto solo para esta sucursal. Dejá un campo vacío para usar el texto estándar.
+            Los cambios se ven también al volver a descargar presupuestos ya emitidos.
+          </p>
+          <div class="grid formgrid p-fluid inline-form-grid">
+            <div v-for="t in presupuestoTextos" :key="t.campo" class="field col-12" :class="{ 'md:col-6': t.max <= 200 }">
+              <label :for="'sucursal-' + t.campo">{{ t.etiqueta }}</label>
+              <Textarea
+                :id="'sucursal-' + t.campo"
+                v-model="form[t.campo]"
+                :rows="t.max > 200 ? 3 : 2"
+                auto-resize
+                :placeholder="t.estandar"
+                :invalid="!!errors[t.campo]"
+              />
+              <div class="texto-meta">
+                <small class="text-color-secondary">{{ t.ayuda }}<template v-if="form[t.campo]"> Estándar: “{{ t.estandar }}”</template></small>
+                <small :class="textoLength(form[t.campo]) > t.max ? 'field-error' : 'text-color-secondary'" class="texto-contador">
+                  {{ textoLength(form[t.campo]) }}/{{ t.max }}
+                </small>
+              </div>
+              <small v-if="errors[t.campo]" class="field-error">{{ errors[t.campo] }}</small>
+              <button v-if="form[t.campo]" type="button" class="texto-reset" @click="form[t.campo] = ''">
+                Usar el texto estándar
+              </button>
+            </div>
+          </div>
+        </section>
+
         <div class="inline-form-footer">
           <small class="inline-form-note text-color-secondary">Los campos marcados con * son obligatorios.</small>
           <div class="flex gap-2">
@@ -403,6 +443,44 @@ onBeforeUnmount(releaseLogoPreview)
   align-items: center;
   gap: .75rem;
   font-weight: 600;
+}
+
+.textos-intro {
+  margin: 0;
+  padding-bottom: 1rem;
+  font-size: .875rem;
+}
+
+.texto-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: .75rem;
+  margin-top: .25rem;
+}
+
+.texto-contador {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.texto-reset {
+  display: block;
+  align-self: flex-start;
+  margin: .25rem auto 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--p-primary-color, #2e7d32);
+  font: inherit;
+  font-size: .8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.texto-reset:hover,
+.texto-reset:focus-visible {
+  text-decoration: underline;
 }
 
 .actions {

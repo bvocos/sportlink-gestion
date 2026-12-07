@@ -52,6 +52,11 @@ public sealed class Sucursal : AuditableEntity
     public bool UsaImportaciones { get; set; } = true;
     /// <summary>true = la sucursal trabaja con varias cajas (efectivo, bancos). false = solo las dos predeterminadas.</summary>
     public bool UsaCuentasCaja { get; set; }
+    // Textos opcionales del PDF de presupuesto. null = se usa el texto estándar (ver PresupuestoPdf).
+    public string? PresupuestoTextoFinanciacion { get; set; }
+    public string? PresupuestoTextoEntrega { get; set; }
+    public string? PresupuestoTextoGarantia { get; set; }
+    public string? PresupuestoTextoValidez { get; set; }
     public bool Activo { get; set; } = true;
     public List<Usuario> Usuarios { get; set; } = [];
     public List<Deposito> Depositos { get; set; } = [];

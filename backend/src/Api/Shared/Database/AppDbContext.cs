@@ -88,6 +88,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<Sucursal>().Property(x => x.Email).HasMaxLength(200);
         b.Entity<Sucursal>().Property(x => x.IngresosBrutos).HasMaxLength(50);
         b.Entity<Sucursal>().Property(x => x.UsaImportaciones).HasDefaultValue(true);
+        b.Entity<Sucursal>().Property(x => x.PresupuestoTextoFinanciacion).HasMaxLength(SucursalTextosPresupuesto.MaxFinanciacion);
+        b.Entity<Sucursal>().Property(x => x.PresupuestoTextoEntrega).HasMaxLength(SucursalTextosPresupuesto.MaxEntrega);
+        b.Entity<Sucursal>().Property(x => x.PresupuestoTextoGarantia).HasMaxLength(SucursalTextosPresupuesto.MaxGarantia);
+        b.Entity<Sucursal>().Property(x => x.PresupuestoTextoValidez).HasMaxLength(SucursalTextosPresupuesto.MaxValidez);
         b.Entity<Sucursal>().HasIndex(x => x.Nombre).IsUnique();
         b.Entity<Sucursal>().HasIndex(x => new { x.Cuit, x.PuntoVentaAfip }).IsUnique()
             .HasFilter("\"Cuit\" IS NOT NULL AND \"PuntoVentaAfip\" IS NOT NULL");

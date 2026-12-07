@@ -6,7 +6,27 @@ namespace Api.Shared.Common;
 public sealed record SucursalBranding(Guid SucursalId, string RazonSocial, string Domicilio,
     string Localidad, string Telefono, string Email, string Cuit, byte[]? Logo,
     string? LogoContentType, string? CondicionIva = null, DateOnly? InicioActividades = null,
-    string? IngresosBrutos = null, int? PuntoVentaAfip = null, string? NombreSucursal = null);
+    string? IngresosBrutos = null, int? PuntoVentaAfip = null, string? NombreSucursal = null,
+    string? PresupuestoTextoFinanciacion = null, string? PresupuestoTextoEntrega = null,
+    string? PresupuestoTextoGarantia = null, string? PresupuestoTextoValidez = null);
+
+/// <summary>
+/// Textos opcionales del presupuesto por sucursal: longitudes máximas y normalización.
+/// Se guardan como texto plano en una sola línea (los saltos de línea pasan a espacios); vacío = null.
+/// </summary>
+public static class SucursalTextosPresupuesto
+{
+    public const int MaxFinanciacion = 400;
+    public const int MaxEntrega = 200;
+    public const int MaxGarantia = 200;
+    public const int MaxValidez = 100;
+
+    public static string? Normalize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        return System.Text.RegularExpressions.Regex.Replace(value, @"\s+", " ").Trim();
+    }
+}
 
 public sealed class SucursalBrandingService(AppDbContext db)
 {
@@ -17,7 +37,9 @@ public sealed class SucursalBrandingService(AppDbContext db)
                 x.DomicilioFiscal ?? "", x.Localidad ?? "", x.Telefono ?? "", x.Email ?? "",
                 x.Cuit ?? "", x.Logo == null ? null : x.Logo.Contenido,
                 x.Logo == null ? null : x.Logo.ContentType, x.CondicionIva, x.InicioActividades,
-                x.IngresosBrutos, x.PuntoVentaAfip, x.Nombre))
+                x.IngresosBrutos, x.PuntoVentaAfip, x.Nombre,
+                x.PresupuestoTextoFinanciacion, x.PresupuestoTextoEntrega,
+                x.PresupuestoTextoGarantia, x.PresupuestoTextoValidez))
             .SingleOrDefaultAsync(ct);
 }
 

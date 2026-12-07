@@ -13,7 +13,9 @@ public record SucursalRequest(string Nombre, Guid? DepositoPropioId, int? PuntoV
     string? NombreDeposito = null, string? RazonSocial = null, string? Cuit = null,
     string? CondicionIva = null, string? DomicilioFiscal = null, string? Localidad = null,
     string? Telefono = null, string? Email = null, DateOnly? InicioActividades = null,
-    string? IngresosBrutos = null, bool UsaImportaciones = true, bool? UsaCuentasCaja = null);
+    string? IngresosBrutos = null, bool UsaImportaciones = true, bool? UsaCuentasCaja = null,
+    string? PresupuestoTextoFinanciacion = null, string? PresupuestoTextoEntrega = null,
+    string? PresupuestoTextoGarantia = null, string? PresupuestoTextoValidez = null);
 public record EstadoMaestroRequest(bool Activo);
 
 public static class SucursalEndpoints
@@ -52,13 +54,16 @@ public static class SucursalEndpoints
         string DepositoPropioNombre, int? PuntoVentaAfip, bool Activo, string? RazonSocial,
         string? Cuit, string? CondicionIva, string? DomicilioFiscal, string? Localidad,
         string? Telefono, string? Email, DateOnly? InicioActividades, string? IngresosBrutos,
-        int UsuariosAsignados, bool TieneLogo, DateTimeOffset? LogoActualizado, bool UsaImportaciones, bool UsaCuentasCaja);
+        int UsuariosAsignados, bool TieneLogo, DateTimeOffset? LogoActualizado, bool UsaImportaciones, bool UsaCuentasCaja,
+        string? PresupuestoTextoFinanciacion, string? PresupuestoTextoEntrega,
+        string? PresupuestoTextoGarantia, string? PresupuestoTextoValidez);
     private static SucursalResponse SucursalDto(Sucursal x, int usuariosAsignados = 0,
         bool tieneLogo = false, DateTimeOffset? logoActualizado = null) => new(
         x.Id, x.Nombre, x.DepositoPropioId, x.DepositoPropio.Nombre, x.PuntoVentaAfip,
         x.Activo, x.RazonSocial, x.Cuit, x.CondicionIva, x.DomicilioFiscal, x.Localidad,
         x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, usuariosAsignados,
-        tieneLogo, logoActualizado, x.UsaImportaciones, x.UsaCuentasCaja);
+        tieneLogo, logoActualizado, x.UsaImportaciones, x.UsaCuentasCaja,
+        x.PresupuestoTextoFinanciacion, x.PresupuestoTextoEntrega, x.PresupuestoTextoGarantia, x.PresupuestoTextoValidez);
     private static string? Clean(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
     internal static string? NormalizeCuit(string? value)
     {
@@ -93,11 +98,19 @@ public static class SucursalEndpoints
         AddMax(e, "telefono", r.Telefono, 50);
         AddMax(e, "email", r.Email, 200);
         AddMax(e, "ingresosBrutos", r.IngresosBrutos, 50);
+        AddMaxTexto(e, "presupuestoTextoFinanciacion", r.PresupuestoTextoFinanciacion, SucursalTextosPresupuesto.MaxFinanciacion, "de financiación");
+        AddMaxTexto(e, "presupuestoTextoEntrega", r.PresupuestoTextoEntrega, SucursalTextosPresupuesto.MaxEntrega, "de entrega");
+        AddMaxTexto(e, "presupuestoTextoGarantia", r.PresupuestoTextoGarantia, SucursalTextosPresupuesto.MaxGarantia, "de garantía");
+        AddMaxTexto(e, "presupuestoTextoValidez", r.PresupuestoTextoValidez, SucursalTextosPresupuesto.MaxValidez, "de validez");
         return e;
     }
     private static void AddMax(Dictionary<string, string[]> errors, string field, string? value, int max)
     {
         if (Clean(value)?.Length > max) errors[field] = [$"No puede superar {max} caracteres."];
+    }
+    private static void AddMaxTexto(Dictionary<string, string[]> errors, string field, string? value, int max, string nombre)
+    {
+        if (SucursalTextosPresupuesto.Normalize(value)?.Length > max) errors[field] = [$"El texto {nombre} admite hasta {max} caracteres."];
     }
     private static Dictionary<string, string[]>? ValidateName(string? n) =>
         string.IsNullOrWhiteSpace(n) ? new() { ["nombre"] = ["El nombre es obligatorio."] } :
@@ -112,6 +125,11 @@ public static class SucursalEndpoints
         x.UsaImportaciones = r.UsaImportaciones;
         // null = no cambiar (clientes anteriores a las cajas).
         if (r.UsaCuentasCaja.HasValue) x.UsaCuentasCaja = r.UsaCuentasCaja.Value;
+        // Textos del presupuesto: null = no cambiar (clientes que no los envían); vacío o en blanco = volver al texto estándar.
+        if (r.PresupuestoTextoFinanciacion is not null) x.PresupuestoTextoFinanciacion = SucursalTextosPresupuesto.Normalize(r.PresupuestoTextoFinanciacion);
+        if (r.PresupuestoTextoEntrega is not null) x.PresupuestoTextoEntrega = SucursalTextosPresupuesto.Normalize(r.PresupuestoTextoEntrega);
+        if (r.PresupuestoTextoGarantia is not null) x.PresupuestoTextoGarantia = SucursalTextosPresupuesto.Normalize(r.PresupuestoTextoGarantia);
+        if (r.PresupuestoTextoValidez is not null) x.PresupuestoTextoValidez = SucursalTextosPresupuesto.Normalize(r.PresupuestoTextoValidez);
     }
 
     private static async Task<IReadOnlyList<object>> ListDepositos(ClaimsPrincipal u, AppDbContext db, CancellationToken ct) =>
@@ -194,7 +212,8 @@ public static class SucursalEndpoints
                 x.Id, x.Nombre, x.DepositoPropioId, x.DepositoPropio.Nombre, x.PuntoVentaAfip,
                 x.Activo, x.RazonSocial, x.Cuit, x.CondicionIva, x.DomicilioFiscal, x.Localidad,
                 x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, x.Usuarios.Count,
-                x.Logo != null, x.Logo == null ? null : x.Logo.UpdatedAt, x.UsaImportaciones, x.UsaCuentasCaja))
+                x.Logo != null, x.Logo == null ? null : x.Logo.UpdatedAt, x.UsaImportaciones, x.UsaCuentasCaja,
+                x.PresupuestoTextoFinanciacion, x.PresupuestoTextoEntrega, x.PresupuestoTextoGarantia, x.PresupuestoTextoValidez))
             .ToListAsync(ct);
     private static async Task<IResult?> CommonValidation(SucursalRequest r, Guid? except, AppDbContext db, CancellationToken ct)
     {

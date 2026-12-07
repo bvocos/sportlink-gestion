@@ -214,6 +214,21 @@ internal static class PresupuestoPdf
     internal static string ListPriceBalanceText(decimal value) => $"Saldo a financiar: {Usd(value)}";
     internal const string PaymentClarificationText = "Opción contado: pago de contado en dólar billete o pesos en efectivo a cotización del dólar blue. Precio de lista: valores en dólares; las cuotas abonadas en pesos toman la cotización de venta del dólar blue del día del pago.";
     private static string Usd(decimal value) => $"USD {value.ToString("N2", Argentina)}";
+
+    // Textos estándar del bloque "Financiación y aclaraciones" y de la validez. Cada sucursal puede
+    // reemplazarlos desde Sucursales → Textos del presupuesto; si no los carga, se usan estos.
+    // Los presupuestos no guardan copia de estos textos: el PDF se arma al descargarlo, así que un
+    // presupuesto ya emitido que se vuelve a descargar después de cambiar la sucursal muestra los textos nuevos.
+    internal const string DefaultFinanciacionText = "El saldo a financiar se puede dividir en hasta 6 cuotas mediante cheque, cuotas mensuales en dólares o pesos con cotización al día del pago, link de pago o tarjeta de crédito.";
+    internal const string DefaultEntregaText = "Entrega en 15 días o en el acto, según disponibilidad de stock.";
+    internal const string DefaultGarantiaText = "Garantía del producto: 5 años.";
+    internal const string DefaultValidezText = "24 horas desde la emisión";
+    internal static string FinanciacionText(SucursalBranding b) => OrDefault(b.PresupuestoTextoFinanciacion, DefaultFinanciacionText);
+    internal static string EntregaText(SucursalBranding b) => OrDefault(b.PresupuestoTextoEntrega, DefaultEntregaText);
+    internal static string GarantiaText(SucursalBranding b) => OrDefault(b.PresupuestoTextoGarantia, DefaultGarantiaText);
+    internal static string ValidezText(SucursalBranding b) => OrDefault(b.PresupuestoTextoValidez, DefaultValidezText);
+    private static string OrDefault(string? value, string fallback) => SucursalTextosPresupuesto.Normalize(value) ?? fallback;
+
     public static byte[] Generate(Presupuesto p, string assets, SucursalBranding branding)
     {
         QuestPDF.Settings.License = LicenseType.Evaluation;
@@ -240,7 +255,7 @@ internal static class PresupuestoPdf
                     c.Item().Background("#CFFFFFFF").Padding(13).Column(box =>
                     {
                         box.Spacing(4); box.Item().Text($"Cliente: {p.Cliente.Nombre} {p.Cliente.Apellido}").FontSize(12).Bold().FontColor(Green);
-                        box.Item().Text($"Fecha: {p.Fecha:dd/MM/yyyy}   ·   Validez: 24 horas desde la emisión").FontSize(8).FontColor(Green);
+                        box.Item().Text($"Fecha: {p.Fecha:dd/MM/yyyy}   ·   Validez: {ValidezText(branding)}").FontSize(8).FontColor(Green);
                         foreach (var l in p.Lineas.Where(x => !string.IsNullOrWhiteSpace(x.DescripcionPresupuesto) || !string.IsNullOrWhiteSpace(x.EspecificacionesPresupuesto) || !string.IsNullOrWhiteSpace(x.FichaTecnicaUrl)))
                         {
                             box.Item().PaddingTop(4).LineHorizontal(1).LineColor("#C5D3C9");
@@ -265,11 +280,11 @@ internal static class PresupuestoPdf
                         {
                             x.Spacing(2);
                             x.Item().Text("Financiación y aclaraciones").FontSize(8).Bold().FontColor(Green);
-                            x.Item().Text("El saldo a financiar se puede dividir en hasta 6 cuotas mediante cheque, cuotas mensuales en dólares o pesos con cotización al día del pago, link de pago o tarjeta de crédito.").FontSize(7);
+                            x.Item().Text(FinanciacionText(branding)).FontSize(7);
                             x.Item().Text($"• {PaymentClarificationText}").FontSize(7);
-                            x.Item().Text("• Entrega en 15 días o en el acto, según disponibilidad de stock.").FontSize(7);
+                            x.Item().Text($"• {EntregaText(branding)}").FontSize(7);
                             x.Item().Text("• Validez de la oferta sujeta a modificaciones según la variación del dólar.").FontSize(7);
-                            x.Item().Text("• Garantía del producto: 5 años.").FontSize(7);
+                            x.Item().Text($"• {GarantiaText(branding)}").FontSize(7);
                             x.Item().Text("• El cliente deberá aportar ayuda local permanente.").FontSize(7);
                         });
                         if (!string.IsNullOrWhiteSpace(p.Observaciones)) box.Item().Background("#A8F5F5F5").Padding(7).Column(x => { x.Item().Text("Observaciones").FontSize(8).Bold(); x.Item().Text(p.Observaciones!).FontSize(7); });
