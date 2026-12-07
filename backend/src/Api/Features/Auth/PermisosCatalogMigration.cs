@@ -29,17 +29,19 @@ public static class PermisosCatalogMigration
     /// <summary>Formato legacy → objeto, con la misma regla de siempre: stock.editar no se concede y se ven importes.</summary>
     public static JsonObject ConvertirLegacy(IEnumerable<string> modulos)
     {
+        // Se escribe todo el catálogo histórico (lo que no estaba queda en false, que equivale a no tenerlo):
+        // así, después de migrar, una clave ausente significa "permiso nuevo sin revisar" y no "módulo nunca asignado".
+        var asignados = new HashSet<string>(modulos, StringComparer.OrdinalIgnoreCase);
         var resultado = new JsonObject();
-        foreach (var modulo in modulos.Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var (clave, acciones) in CatalogoHistorico)
         {
-            if (!CatalogoHistorico.TryGetValue(modulo, out var acciones)) continue;
-            var clave = CatalogoHistorico.Keys.First(x => x.Equals(modulo, StringComparison.OrdinalIgnoreCase));
+            var tiene = asignados.Contains(clave);
             var objeto = new JsonObject();
-            foreach (var accion in acciones) objeto[accion] = true;
+            foreach (var accion in acciones) objeto[accion] = tiene;
             // Los permisos legacy existían antes de que se habilitaran ajustes manuales: no se conceden implícitamente.
             if (clave == "stock") objeto["editar"] = false;
             resultado[clave] = objeto;
-            if (ModulosConMontosHistorico.Contains(clave)) resultado[$"{clave}.{Permissions.VerMontos}"] = true;
+            if (ModulosConMontosHistorico.Contains(clave)) resultado[$"{clave}.{Permissions.VerMontos}"] = tiene;
         }
         return resultado;
     }

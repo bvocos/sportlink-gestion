@@ -204,6 +204,9 @@ public sealed class PermisosCatalogoIntegrationTests
         Assert.False((bool)o["pedidos"]!["editar"]!);
         Assert.True((bool)o["caja"]!["transferir"]!);
         Assert.Null(o["inexistente"]);
+        // Los módulos que no estaban quedan explícitamente en false (no aparecen como "nuevos" en la pantalla).
+        Assert.False((bool)o["gastos"]!["ver"]!); Assert.False((bool)o["cuotas.verMontos"]!);
+        Assert.False((bool)o["administracion"]!["eliminar"]!);
         // En runtime (sin migrar) el legacy da lo mismo, sin las claves que ya no existen.
         var matriz = PermisosMatriz.DesdeJson("""["stock"]""");
         Assert.True(matriz.Puede("pedidos", "recibir")); Assert.False(matriz.Puede("stock", "editar")); Assert.False(matriz.Puede("stock", "eliminar"));
