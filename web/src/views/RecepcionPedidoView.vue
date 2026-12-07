@@ -10,7 +10,7 @@ import Textarea from 'primevue/textarea'
 import { http, apiErrorMessage } from '@/shared/api/httpClient'
 import { notify } from '@/shared/uiFeedback'
 import {
-  calcularDiferencias, claveVariante, cuerpoRecepcion, formatM2, precargarRecepcion, resumenDiferencias, tieneMasDeDosDecimales,
+  calcularDiferencias, cuerpoRecepcion, formatM2, hayCantidadRecibida, precargarRecepcion, resumenDiferencias, tieneMasDeDosDecimales,
   tipoDiferencia, type LineaRecepcion, type StockDeposito,
 } from '@/pedidos'
 
@@ -44,21 +44,21 @@ function erroresLinea(linea: Linea) {
   return errores
 }
 const hayErrores = computed(() => !depositoId.value || lineas.value.some(l => (l.recibidoM2 > 0 || l.agregada) && erroresLinea(l).length > 0) ||
-  cuerpoRecepcion(lineas.value).length === 0)
+  !hayCantidadRecibida(lineas.value))
 
+/** Diferencia de la propia fila: cada línea del pedido se controla por separado aunque se repita la variante. */
 function diferenciaLinea(linea: Linea) {
-  // Diferencia de la variante completa (puede haber renglones agregados del mismo producto+color).
-  const d = diferencias.value.find(x => claveVariante(x.tipoCespedId, x.color) === claveVariante(linea.tipoCespedId, linea.color))
-  return d ?? { diferenciaM2: 0, tipo: tipoDiferencia(linea.pedidoM2, linea.recibidoM2) }
+  const recibido = Number(linea.recibidoM2) || 0
+  return { diferenciaM2: recibido - linea.pedidoM2, tipo: tipoDiferencia(linea.pedidoM2, recibido) }
 }
-function agregar() { lineas.value.push({ key: nextKey++, tipoCespedId: '', producto: '', color: null, pedidoM2: 0, recibidoM2: 0, nota: null, agregada: true }) }
+function agregar() { lineas.value.push({ key: nextKey++, lineaId: null, tipoCespedId: '', producto: '', color: null, pedidoM2: 0, recibidoM2: 0, nota: null, agregada: true }) }
 function productoCambiado(linea: Linea) {
   const p = producto(linea); linea.producto = p?.nombre ?? ''
   linea.color = p?.colores.length === 1 ? p.colores[0]! : null
 }
 
 async function load() {
-  loading.value = true
+  loading.value = true; attempted.value = false
   try {
     const [detalle, stock] = await Promise.all([http.get(`/pedidos/${id}`), http.get('/stock')])
     pedido.value = detalle.data
@@ -93,7 +93,10 @@ async function enviar() {
   } catch (e: any) {
     confirmVisible.value = false
     if (e?.response?.status === 409) {
-      notify(apiErrorMessage(e, 'El pedido ya no se puede recibir.'))
+      const mensaje = apiErrorMessage(e, 'El pedido ya no se puede recibir.')
+      notify(mensaje)
+      // El pedido se editó mientras tanto: se vuelve a cargar la recepción con las líneas actuales.
+      if (mensaje.startsWith('El pedido cambió')) { await load(); return }
       await router.push('/pedidos'); return
     }
     error.value = apiErrorMessage(e, 'No se pudo registrar la recepción.')
@@ -129,7 +132,8 @@ onMounted(load)
 
       <div v-for="(linea, index) in lineas" :key="linea.key" class="imp-product-card">
         <div class="imp-card-title">
-          <strong>{{ linea.agregada ? 'Producto no pedido' : `${linea.producto}${linea.color ? ` · ${linea.color}` : ''}` }}</strong>
+          <strong v-if="linea.agregada">No estaba pedido</strong>
+          <strong v-else>{{ linea.producto }}{{ linea.color ? ` · ${linea.color}` : '' }}<span v-if="linea.nota" class="ped-nota-chip">{{ linea.nota }}</span></strong>
           <AppButton text severity="danger" label="Quitar" size="small" @click="lineas.splice(index, 1)" />
         </div>
         <div class="ped-rec-grid">
@@ -145,7 +149,7 @@ onMounted(load)
               <span v-else class="block ped-readonly">Sin variantes</span>
             </div>
           </template>
-          <div v-else class="field"><label>Pedido</label><span class="block ped-readonly">{{ formatM2(linea.pedidoM2) }}{{ linea.nota ? ` · ${linea.nota}` : '' }}</span></div>
+          <div v-else class="field"><label>Pedido</label><span class="block ped-readonly">{{ formatM2(linea.pedidoM2) }}</span></div>
           <div class="field">
             <label :for="`rec-m2-${linea.key}`">Recibido</label>
             <InputNumber :input-id="`rec-m2-${linea.key}`" v-model="linea.recibidoM2" :min="0" :max-fraction-digits="2" suffix=" m²" />
@@ -165,7 +169,7 @@ onMounted(load)
       <div>
         <AppButton type="button" label="Agregar producto no pedido" icon="pi pi-plus" severity="secondary" :disabled="lineas.length >= 200" @click="agregar" />
       </div>
-      <Message v-if="attempted && !cuerpoRecepcion(lineas).length" severity="error" :closable="false">Ingresá al menos una cantidad recibida.</Message>
+      <Message v-if="attempted && !hayCantidadRecibida(lineas)" severity="error" :closable="false">Ingresá al menos una cantidad recibida.</Message>
 
       <div class="imp-sticky-footer">
         <strong>Recibido: {{ formatM2(totalRecibido) }} <span class="text-color-secondary font-normal">de {{ formatM2(totalPedido) }} pedidos</span></strong>

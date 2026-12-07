@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '@/shared/components/AppButton.vue'
 import AppDatePicker from '@/shared/components/AppDatePicker.vue'
@@ -12,11 +12,11 @@ import { http, apiErrorMessage } from '@/shared/api/httpClient'
 import { notify } from '@/shared/uiFeedback'
 import { isoDate } from '@/shared/dateFilters'
 import {
-  formatM2, lineasDuplicadas, productosPedibles, stockVariante, subtotalesPorProducto, tieneMasDeDosDecimales, totalM2,
+  formatM2, productosPedibles, resumenPorVariante, stockVariante, subtotalesPorProducto, tieneMasDeDosDecimales, totalM2,
   type StockDeposito,
 } from '@/pedidos'
 
-type Linea = { key: number; tipoCespedId: string; color: string | null; cantidadM2: number; nota: string; productoGuardado?: string }
+type Linea = { key: number; tipoCespedId: string; color: string | null; cantidadM2: number | null; nota: string; productoGuardado?: string }
 
 const route = useRoute(), router = useRouter()
 const id = computed(() => route.params.id as string | undefined)
@@ -29,10 +29,14 @@ let nextKey = 0
 const productos = computed(() => productosPedibles(depositos.value))
 const producto = (linea: Linea) => productos.value.find(x => x.tipoCespedId === linea.tipoCespedId)
 const nombreProducto = (linea: Linea) => producto(linea)?.nombre ?? linea.productoGuardado ?? ''
-const duplicadas = computed(() => lineasDuplicadas(form.value.lineas))
 const lineasConNombre = computed(() => form.value.lineas.map(x => ({ ...x, producto: nombreProducto(x) })))
 const total = computed(() => totalM2(form.value.lineas))
 const subtotales = computed(() => subtotalesPorProducto(lineasConNombre.value).filter(x => x.totalM2 > 0))
+// Mismo producto y color en varias líneas (una por destinatario): se muestra el total por variante.
+const resumenVariantes = computed(() => {
+  const resumen = resumenPorVariante(lineasConNombre.value)
+  return resumen.some(x => x.lineas > 1) ? resumen.filter(x => x.totalM2 > 0) : []
+})
 
 function erroresLinea(linea: Linea, index: number) {
   const errores: string[] = []
@@ -40,11 +44,9 @@ function erroresLinea(linea: Linea, index: number) {
   else if (!producto(linea)) errores.push('Este producto ya no está disponible para pedir.')
   const colores = producto(linea)?.colores ?? []
   if (colores.length && !linea.color) errores.push('Elegí el color.')
-  if (!(linea.cantidadM2 > 0)) errores.push('Ingresá los m² (mayor que cero).')
-  else if (tieneMasDeDosDecimales(linea.cantidadM2)) errores.push('Los m² admiten hasta 2 decimales.')
+  if (!(Number(linea.cantidadM2) > 0)) errores.push('Ingresá los m² (mayor que cero).')
+  else if (tieneMasDeDosDecimales(Number(linea.cantidadM2))) errores.push('Los m² admiten hasta 2 decimales.')
   if (linea.nota.length > 200) errores.push('La nota admite hasta 200 caracteres.')
-  const anterior = duplicadas.value.get(index)
-  if (anterior !== undefined) errores.push(`Este producto${linea.color ? ` en ${linea.color}` : ''} ya está en la línea ${anterior + 1}. Sumá los m² ahí.`)
   const backend = Object.entries(backendErrors.value).filter(([k]) => k.startsWith(`lineas[${index}]`)).map(([, v]) => v)
   return [...errores, ...backend]
 }
@@ -52,6 +54,15 @@ const hayErrores = computed(() => !form.value.fecha || form.value.proveedor.leng
   form.value.lineas.length > 100 || form.value.lineas.some((l, i) => erroresLinea(l, i).length > 0))
 
 function agregarLinea() { form.value.lineas.push({ key: nextKey++, tipoCespedId: '', color: null, cantidadM2: 0, nota: '' }) }
+/** Inserta debajo otra línea con el mismo producto y color (otro destinatario), m² y nota vacíos, y pone el foco en los m². */
+async function repetirLinea(index: number) {
+  const origen = form.value.lineas[index]!
+  const nueva: Linea = { key: nextKey++, tipoCespedId: origen.tipoCespedId, color: origen.color, cantidadM2: null, nota: '', productoGuardado: origen.productoGuardado }
+  form.value.lineas.splice(index + 1, 0, nueva)
+  backendErrors.value = {}
+  await nextTick()
+  document.getElementById(`ped-m2-${nueva.key}`)?.focus()
+}
 function productoCambiado(linea: Linea) { const colores = producto(linea)?.colores ?? []; linea.color = colores.length === 1 ? colores[0]! : null; backendErrors.value = {} }
 function stockActual(linea: Linea) { return linea.tipoCespedId ? stockVariante(depositos.value, linea.tipoCespedId, linea.color) : null }
 
@@ -130,8 +141,12 @@ onMounted(load)
 
       <div v-for="(linea, index) in form.lineas" :key="linea.key" class="imp-product-card">
         <div class="imp-card-title">
-          <strong>Línea {{ index + 1 }}</strong>
-          <AppButton text severity="danger" label="Quitar" size="small" @click="form.lineas.splice(index, 1)" />
+          <strong>Línea {{ index + 1 }}<span v-if="linea.nota.trim()" class="ped-nota-chip">{{ linea.nota.trim() }}</span></strong>
+          <div class="ped-card-actions">
+            <AppButton text severity="secondary" label="Repetir producto" icon="pi pi-clone" size="small" :disabled="!linea.tipoCespedId || form.lineas.length >= 100"
+              @click="repetirLinea(index)" />
+            <AppButton text severity="danger" label="Quitar" size="small" @click="form.lineas.splice(index, 1)" />
+          </div>
         </div>
         <div class="ped-line-grid">
           <div class="field ped-line-product">
@@ -149,7 +164,7 @@ onMounted(load)
             <InputNumber :input-id="`ped-m2-${linea.key}`" v-model="linea.cantidadM2" :min="0" :max-fraction-digits="2" suffix=" m²" />
           </div>
           <div class="field ped-line-note">
-            <label :for="`ped-nota-${linea.key}`">Nota</label>
+            <label :for="`ped-nota-${linea.key}`">Nota (para quién es)</label>
             <InputText :id="`ped-nota-${linea.key}`" v-model="linea.nota" maxlength="200" placeholder="Ej.: para Sky Curt" />
           </div>
         </div>
@@ -168,6 +183,13 @@ onMounted(load)
       <div v-if="subtotales.length > 1" class="imp-header-card ped-subtotals">
         <strong>Subtotales por producto</strong>
         <div v-for="s in subtotales" :key="s.producto" class="ped-subtotal-row"><span>{{ s.producto }}</span><b>{{ formatM2(s.totalM2) }}</b></div>
+      </div>
+      <div v-if="resumenVariantes.length" class="imp-header-card ped-subtotals">
+        <strong>Resumen por producto y color</strong>
+        <div v-for="v in resumenVariantes" :key="`${v.tipoCespedId}|${v.color}`" class="ped-subtotal-row">
+          <span>{{ v.producto }}{{ v.color ? ` ${v.color}` : '' }}<small v-if="v.lineas > 1" class="text-color-secondary"> · {{ v.lineas }} líneas</small></span>
+          <b>{{ formatM2(v.totalM2) }}</b>
+        </div>
       </div>
 
       <div class="imp-sticky-footer">

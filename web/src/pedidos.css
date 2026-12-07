@@ -18,6 +18,12 @@
 .ped-diff-faltante { color: #b45309; }
 .ped-diff-sobrante { color: #1d4ed8; }
 .ped-diff-badge { font-weight: 600; }
+/* Nota de la línea (para quién es): visible en el título de cada tarjeta. */
+.ped-nota-chip { display: inline-block; margin-left: .5rem; padding: .1rem .55rem; border-radius: 999px; background: #e8f3ec; color: #1f5a3f; font-size: .85em; font-weight: 600; vertical-align: middle; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ped-card-actions { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center; justify-content: flex-end; }
+/* Historial de stock: la observación de una recepción incluye la nota de la línea (para quién es) y se muestra completa.
+   La regla general de celdas (nowrap + elipsis) es más específica que .cell-wrap, por eso se repite el selector. */
+.page .p-datatable .p-datatable-tbody > tr > td.stock-obs { white-space: normal; overflow: visible; text-overflow: unset; max-width: 28rem; min-width: 14rem; line-height: 1.35; }
 .ped-resumen { margin: 0 0 1rem; padding-left: 1.25rem; display: flex; flex-direction: column; gap: .3rem; font-weight: 600; }
 
 @media (max-width: 1099px) {
