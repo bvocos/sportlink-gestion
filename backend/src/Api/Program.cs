@@ -155,6 +155,7 @@ app.UseAuthorization();
 if (app.Environment.IsDevelopment()) app.MapOpenApi();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 app.MapAuthEndpoints();
+app.MapPermisosEndpoints();
 app.MapAuditoriaEndpoints();
 app.MapDashboardEndpoints();
 app.MapClienteEndpoints();
