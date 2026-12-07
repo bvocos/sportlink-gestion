@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using System.Security.Claims;
 using Api.Features.Caja;
+using Api.Features.Pedidos;
 using Api.Features.Auth;
 using Api.Features.Auditoria;
 using Api.Features.Clientes;
@@ -172,6 +173,7 @@ app.MapRemitoEndpoints();
 app.MapSucursalEndpoints();
 app.MapStockEndpoints();
 app.MapImportacionEndpoints();
+app.MapPedidoEndpoints();
 app.MapFallbackToFile("index.html").AllowAnonymous();
 using (var scope = app.Services.CreateScope())
 {
