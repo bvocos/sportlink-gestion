@@ -219,9 +219,9 @@ onMounted(async () => {
           @click="exportCsv"
         />
         <AppButton v-if="usaCuentasCaja" label="Transferir entre cajas" icon="pi pi-arrow-right-arrow-left" severity="secondary"
-          :disabled="!hasActiveBranch || cuentasActivas.length < 2" @click="openTransfer" />
-        <AppButton label="Ingresar dinero" icon="pi pi-plus" :disabled="!hasActiveBranch" @click="openForm('Ingreso')" />
-        <AppButton label="Retirar dinero" severity="danger" :disabled="!hasActiveBranch" @click="openForm('Retiro')" />
+          :disabled="!hasActiveBranch || cuentasActivas.length < 2" :no-permission="!auth.can('caja', 'transferir')" @click="openTransfer" />
+        <AppButton label="Ingresar dinero" icon="pi pi-plus" :disabled="!hasActiveBranch" :no-permission="!auth.can('caja', 'crear')" @click="openForm('Ingreso')" />
+        <AppButton label="Retirar dinero" severity="danger" :disabled="!hasActiveBranch" :no-permission="!auth.can('caja', 'crear')" @click="openForm('Retiro')" />
       </div>
     </div>
 
@@ -286,7 +286,7 @@ onMounted(async () => {
             <div class="text-center py-5">
               <p class="font-bold mb-2">Caja sin movimientos</p>
               <p class="text-color-secondary mb-3">Registrá un ingreso o un retiro para empezar el historial.</p>
-              <AppButton label="Ingresar dinero" icon="pi pi-plus" :disabled="!hasActiveBranch" @click="openForm('Ingreso')" />
+              <AppButton v-if="auth.can('caja', 'crear')" label="Ingresar dinero" icon="pi pi-plus" :disabled="!hasActiveBranch" @click="openForm('Ingreso')" />
             </div>
           </template>
           <Column header="Fecha">
@@ -317,7 +317,7 @@ onMounted(async () => {
           </Column>
           <Column header="Acciones" body-class="cell-actions">
             <template #body="{ data: m }">
-              <AppButton label="Editar observación" size="small" severity="secondary" @click="openObservation(m)" />
+              <AppButton v-if="auth.can('caja', 'editar')" label="Editar observación" size="small" severity="secondary" @click="openObservation(m)" />
             </template>
           </Column>
         </DataTable>

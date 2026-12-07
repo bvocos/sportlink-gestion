@@ -76,7 +76,7 @@ onMounted(load)
           <h2 class="m-0">{{ greeting }}, {{ auth.state.user?.nombre || 'bienvenido' }}</h2>
           <p class="mb-0">Hoy es {{ todayLabel }}. Este es el avance del mes en curso.</p>
         </div>
-        <RouterLink v-if="auth.can('ventas')" to="/ventas/nueva">
+        <RouterLink v-if="auth.can('ventas', 'crear')" to="/ventas/nueva">
           <AppButton label="Nueva venta" icon="pi pi-plus" />
         </RouterLink>
       </div>

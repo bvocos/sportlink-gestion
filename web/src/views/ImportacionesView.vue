@@ -56,7 +56,7 @@ onMounted(async () => {
   <section class="page compact-page">
     <div class="page-toolbar flex justify-content-between gap-2 flex-wrap">
       <p class="page-desc text-color-secondary m-0">Códigos de importación y saldos de la sucursal activa.</p>
-      <div class="flex gap-2"><AppButton v-if="auth.can('stock', 'crear')" label="Nueva recepción" icon="pi pi-plus" size="small" @click="router.push('/importaciones/recepcion')" /><AppButton v-if="auth.can('stock', 'crear')" label="Solo código" severity="secondary" size="small" @click="create" /></div>
+      <div class="flex gap-2"><AppButton :no-permission="!auth.can('importaciones', 'crear')" label="Nueva recepción" icon="pi pi-plus" size="small" @click="router.push('/importaciones/recepcion')" /><AppButton v-if="auth.can('importaciones', 'crear')" label="Solo código" severity="secondary" size="small" @click="create" /></div>
     </div>
     <div class="imp-search mb-3">
       <InputText v-model="buscar" placeholder="Código o N° de despacho" @keyup.enter="page = 1; load()" />
@@ -69,7 +69,7 @@ onMounted(async () => {
       <Column field="fecha" header="Fecha"><template #body="{ data }">{{ formatDate(data.fecha) }}</template></Column>
       <Column field="totalIngresadoM2" header="Ingresado m²" body-class="imp-number"><template #body="{ data }">{{ meters(data.totalIngresadoM2) }}</template></Column>
       <Column field="saldoM2" header="Saldo m²" body-class="imp-number"><template #body="{ data }"><span :class="['imp-balance', { 'imp-balance-negative': data.saldoM2 < 0 }]">{{ meters(data.saldoM2) }}</span></template></Column>
-      <Column header="" body-class="imp-actions"><template #body="{ data }"><div class="imp-actions"><AppButton text label="Detalle" @click="openDetail(data)" /><AppButton v-if="auth.can('stock','editar')" text label="Editar" @click="edit(data)" /><AppButton v-if="auth.can('stock','eliminar')" text severity="danger" label="Eliminar" @click="remove(data)" /></div></template></Column>
+      <Column header="" body-class="imp-actions"><template #body="{ data }"><div class="imp-actions"><AppButton text label="Detalle" @click="openDetail(data)" /><AppButton v-if="auth.can('importaciones', 'editar')" text label="Editar" @click="edit(data)" /><AppButton v-if="auth.can('importaciones', 'eliminar')" text severity="danger" label="Eliminar" @click="remove(data)" /></div></template></Column>
     </DataTable>
     <Dialog v-model:visible="visible" modal :header="editingId ? 'Editar importación' : 'Nueva importación'" :style="{ width: '40rem', maxWidth: '96vw' }">
       <Message v-if="error" severity="error" :closable="false">{{ error }}</Message>
@@ -88,8 +88,8 @@ onMounted(async () => {
             <div><small>Observaciones</small><span class="block">{{ detail.observaciones || '—' }}</span></div>
           </div>
           <div class="imp-actions">
-            <AppButton v-if="auth.can('stock','crear')" label="Agregar mercadería" icon="pi pi-plus" @click="router.push(`/importaciones/${detail.id}/recepcion`)" />
-            <AppButton v-if="auth.can('stock','editar')" label="Editar" severity="secondary" @click="edit(detail)" />
+            <AppButton v-if="auth.can('importaciones', 'crear')" label="Agregar mercadería" icon="pi pi-plus" @click="router.push(`/importaciones/${detail.id}/recepcion`)" />
+            <AppButton v-if="auth.can('importaciones', 'editar')" label="Editar" severity="secondary" @click="edit(detail)" />
           </div>
         </div>
 

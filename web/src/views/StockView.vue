@@ -344,7 +344,7 @@ onMounted(load)
       />
       <div v-else class="flex gap-2">
         <AppButton
-          v-if="auth.can('stock', 'editar')"
+          :no-permission="!auth.can('stock', 'editar')"
           label="Ajustar stock"
           icon="pi pi-pencil"
           severity="secondary"
@@ -353,7 +353,7 @@ onMounted(load)
           @click="openAjuste"
         />
         <AppButton
-          v-if="auth.can('stock', 'crear')"
+          :no-permission="!auth.can('stock', 'crear')"
           label="Registrar ingreso"
           icon="pi pi-plus"
           size="small"
@@ -416,7 +416,7 @@ onMounted(load)
             <label>Código de importación</label>
             <Select v-model="form.importacionId" :options="importOptions" option-label="codigo" option-value="id"
               filter placeholder="Seleccionar importación" required size="small" @change="importChanged" />
-            <AppButton type="button" label="+ Nueva importación" text size="small" @click="quickImport = { codigo: '', numeroDespacho: '', fecha: isoDate(), observaciones: '' }; quickImportVisible = true" />
+            <AppButton v-if="auth.can('importaciones', 'crear')" type="button" label="+ Nueva importación" text size="small" @click="quickImport = { codigo: '', numeroDespacho: '', fecha: isoDate(), observaciones: '' }; quickImportVisible = true" />
             </div>
             <div v-if="selectedProduct?.esImportado && selectedProduct.colores.length && form.importacionId && !selectedProduct.controlPorLotes" class="field col-12 md:col-6">
             <label>Color</label>

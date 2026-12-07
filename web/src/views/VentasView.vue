@@ -492,9 +492,10 @@ onMounted(load);
   <section class="page compact-page">
     <div class="page-toolbar flex justify-content-between align-items-center flex-wrap gap-3">
       <p class="page-desc text-color-secondary m-0">Operaciones, costos y margen en un solo lugar.</p>
-      <RouterLink to="/ventas/nueva">
+      <RouterLink v-if="auth.can('ventas', 'crear')" to="/ventas/nueva">
         <AppButton label="Registrar venta" icon="pi pi-plus" />
       </RouterLink>
+      <AppButton v-else no-permission label="Registrar venta" icon="pi pi-plus" />
     </div>
 
     <Panel class="filter-panel">
@@ -576,7 +577,7 @@ onMounted(load);
           <div class="text-center py-5">
             <p class="font-bold mb-2">No hay ventas</p>
             <p class="text-color-secondary mb-3">No encontramos operaciones para los filtros seleccionados.</p>
-            <RouterLink to="/ventas/nueva">
+            <RouterLink v-if="auth.can('ventas', 'crear')" to="/ventas/nueva">
               <AppButton label="Registrar venta" icon="pi pi-plus" />
             </RouterLink>
           </div>
@@ -621,7 +622,7 @@ onMounted(load);
                 <AppIcon :icon="faWallet" />
               </AppButton>
               <AppButton
-                v-if="!['Entregada', 'Cancelada'].includes(v.estado)"
+                v-if="!['Entregada', 'Cancelada'].includes(v.estado) && auth.can('ventas', 'entregar')"
                 text
                 rounded
                 severity="success"
@@ -641,12 +642,12 @@ onMounted(load);
                 aria-label="Remito"
                 @click="openRemito(v)"
               />
-              <RouterLink :to="`/ventas/${v.id}/editar`">
+              <RouterLink v-if="auth.can('ventas', 'editar')" :to="`/ventas/${v.id}/editar`">
                 <AppButton text rounded severity="secondary" aria-label="Editar venta">
                   <AppIcon :icon="faPen" />
                 </AppButton>
               </RouterLink>
-              <AppButton text rounded severity="danger" aria-label="Eliminar venta" @click="remove(v)">
+              <AppButton v-if="auth.can('ventas', 'eliminar')" text rounded severity="danger" aria-label="Eliminar venta" @click="remove(v)">
                 <AppIcon :icon="faTrash" />
               </AppButton>
             </div>
@@ -924,10 +925,10 @@ onMounted(load);
             <Column header="Cotización"><template #body="{ data:c }">{{ c.cotizacion ? Number(c.cotizacion).toLocaleString('es-AR') : '—' }}</template></Column>
             <Column header="Recibo"><template #body="{ data:c }">{{ c.numeroRecibo ? String(c.numeroRecibo).padStart(8, '0') : '—' }}</template></Column>
             <Column header="Estado"><template #body="{ data:c }"><Tag :value="c.anulado ? 'Anulado' : 'Vigente'" :severity="c.anulado ? 'danger' : 'success'" /></template></Column>
-            <Column header=""><template #body="{ data:c }"><div v-if="!c.inicial && !c.anulado" class="flex gap-1"><AppButton icon="pi pi-file-pdf" text rounded tooltip="Recibo PDF" @click="descargarRecibo(c)" /><AppButton icon="pi pi-ban" text rounded severity="danger" tooltip="Anular" @click="anularId = c.id" /></div></template></Column>
+            <Column header=""><template #body="{ data:c }"><div v-if="!c.inicial && !c.anulado" class="flex gap-1"><AppButton icon="pi pi-file-pdf" text rounded tooltip="Recibo PDF" @click="descargarRecibo(c)" /><AppButton v-if="auth.can('cuotas', 'anularPago')" icon="pi pi-ban" text rounded severity="danger" tooltip="Anular" @click="anularId = c.id" /></div></template></Column>
           </DataTable>
         </div>
-        <form v-if="cobrosData.seguimientoSaldo && cobrosData.saldoUsd > 0" class="card p-3" @submit.prevent="registrarCobro">
+        <form v-if="cobrosData.seguimientoSaldo && cobrosData.saldoUsd > 0 && auth.can('cuotas', 'registrarPago')" class="card p-3" @submit.prevent="registrarCobro">
           <h4 class="mt-0">Registrar cobro</h4>
           <div class="grid formgrid p-fluid">
             <div class="field col-12 md:col-3"><label>Importe USD</label><InputNumber v-model="cobroForm.importeUsd" :min="0.01" :max="cobrosData.saldoUsd" :min-fraction-digits="2" :max-fraction-digits="2" locale="es-AR" required /></div>

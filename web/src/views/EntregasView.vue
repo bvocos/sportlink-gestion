@@ -6,6 +6,7 @@ import DataTable from 'primevue/datatable'
 import Message from 'primevue/message'
 import Tag from 'primevue/tag'
 import { http, apiErrorMessage } from '@/shared/api/httpClient'
+import { auth } from '@/auth'
 import { formatCurrency as money, pluralize } from '@/shared/formatters'
 
 const items = ref<any[]>([])
@@ -56,9 +57,10 @@ function formatDate(value: string) {
   <section class="page compact-page">
     <div class="page-toolbar flex justify-content-between align-items-center flex-wrap gap-2">
       <p class="page-desc text-color-secondary m-0">Agenda rápida de ventas futuras y metros comprometidos.</p>
-      <RouterLink to="/ventas/nueva">
+      <RouterLink v-if="auth.can('ventas', 'crear')" to="/ventas/nueva">
         <AppButton label="Nueva venta" icon="pi pi-plus" size="small" />
       </RouterLink>
+      <AppButton v-else no-permission label="Nueva venta" icon="pi pi-plus" size="small" />
     </div>
 
     <Message v-if="loadError" severity="error" class="mb-3" :closable="false">
@@ -89,7 +91,7 @@ function formatDate(value: string) {
             <div class="text-center py-5">
               <p class="font-bold mb-2">No hay entregas programadas</p>
               <p class="text-color-secondary mb-3">Cuando una venta quede con fecha futura, va a aparecer acá.</p>
-              <RouterLink to="/ventas/nueva">
+              <RouterLink v-if="auth.can('ventas', 'crear')" to="/ventas/nueva">
                 <AppButton label="Nueva venta" icon="pi pi-plus" size="small" />
               </RouterLink>
             </div>

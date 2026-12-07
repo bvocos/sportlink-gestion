@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import AppButton from '@/shared/components/AppButton.vue'
+import { auth } from '@/auth'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
 import AppDatePicker from '@/shared/components/AppDatePicker.vue'
@@ -134,6 +135,7 @@ useImmediateFilters([() => filters.value.desde, () => filters.value.hasta], () =
         label="Nuevo gasto"
         icon="pi pi-plus"
         size="small"
+        :no-permission="!auth.can('gastos', 'crear')"
         @click="create"
       />
     </div>
@@ -197,7 +199,7 @@ useImmediateFilters([() => filters.value.desde, () => filters.value.hasta], () =
               <p class="text-color-secondary mb-3">
                 {{ hasActiveFilters() ? 'Probá ajustar fechas o la búsqueda.' : 'Registrá el primero para llevar el control del período.' }}
               </p>
-              <AppButton v-if="!hasActiveFilters()" label="Nuevo gasto" icon="pi pi-plus" size="small" @click="create" />
+              <AppButton v-if="!hasActiveFilters() && auth.can('gastos', 'crear')" label="Nuevo gasto" icon="pi pi-plus" size="small" @click="create" />
             </div>
           </template>
           <Column header="Fecha">
@@ -218,10 +220,10 @@ useImmediateFilters([() => filters.value.desde, () => filters.value.hasta], () =
           <Column header="" body-class="cell-actions">
             <template #body="{ data: x }">
               <div class="flex gap-1">
-                <AppButton text rounded severity="secondary" aria-label="Editar gasto" @click="edit(x)">
+                <AppButton v-if="auth.can('gastos', 'editar')" text rounded severity="secondary" aria-label="Editar gasto" @click="edit(x)">
                   <AppIcon :icon="faPen" />
                 </AppButton>
-                <AppButton text rounded severity="danger" aria-label="Eliminar gasto" @click="remove(x)">
+                <AppButton v-if="auth.can('gastos', 'eliminar')" text rounded severity="danger" aria-label="Eliminar gasto" @click="remove(x)">
                   <AppIcon :icon="faTrash" />
                 </AppButton>
               </div>

@@ -305,7 +305,7 @@ function markDeliveryEdited() { entregaModificada.value = true }
             <div class="sale-client-picker">
               <ClienteAutocomplete v-model="form.clienteId" :clientes="clientes" class="flex-1" />
               <AppButton
-                v-if="auth.can('clientes')"
+                v-if="auth.can('clientes', 'crear')"
                 type="button"
                 severity="secondary"
                 size="small"

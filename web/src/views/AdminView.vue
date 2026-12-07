@@ -341,6 +341,7 @@ onMounted(load)
         label="Tipo de césped"
         icon="pi pi-plus"
         size="small"
+        :no-permission="!auth.can('administracion', 'crear')"
         @click="create"
       />
     </div>
@@ -399,10 +400,11 @@ onMounted(load)
         <Column header="" style="width: 9rem">
           <template #body="{ data }">
             <div class="flex gap-1">
-              <AppButton text rounded severity="secondary" title="Editar producto" @click="edit(data)">
+              <AppButton v-if="auth.can('administracion', 'editar')" text rounded severity="secondary" title="Editar producto" @click="edit(data)">
                 <AppIcon :icon="faPen" />
               </AppButton>
               <AppButton
+                v-if="auth.can('administracion', 'editar')"
                 text
                 rounded
                 severity="secondary"
@@ -411,7 +413,7 @@ onMounted(load)
               >
                 <AppIcon :icon="faPowerOff" />
               </AppButton>
-              <AppButton text rounded severity="danger" title="Eliminar producto" @click="remove(data)">
+              <AppButton v-if="auth.can('administracion', 'eliminar')" text rounded severity="danger" title="Eliminar producto" @click="remove(data)">
                 <AppIcon :icon="faTrash" />
               </AppButton>
             </div>

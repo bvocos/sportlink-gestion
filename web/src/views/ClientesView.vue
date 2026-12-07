@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import AppButton from '@/shared/components/AppButton.vue'
+import { auth } from '@/auth'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
 import Dialog from 'primevue/dialog'
@@ -273,6 +274,7 @@ useDebouncedSearch(buscar, () => load(true))
         label="Nuevo cliente"
         icon="pi pi-plus"
         size="small"
+        :no-permission="!auth.can('clientes', 'crear')"
         @click="create"
       />
     </div>
@@ -321,7 +323,7 @@ useDebouncedSearch(buscar, () => load(true))
               <p class="text-color-secondary mb-3">
                 {{ searchQuery(buscar) ? 'Probá ajustar la búsqueda por nombre o apellido.' : 'Cargá el primero para empezar a vender y presupuestar.' }}
               </p>
-              <AppButton v-if="!searchQuery(buscar)" label="Nuevo cliente" icon="pi pi-plus" size="small" @click="create" />
+              <AppButton v-if="!searchQuery(buscar) && auth.can('clientes', 'crear')" label="Nuevo cliente" icon="pi pi-plus" size="small" @click="create" />
             </div>
           </template>
           <Column header="Nombre">
@@ -367,11 +369,11 @@ useDebouncedSearch(buscar, () => load(true))
           <Column header="" body-class="cell-actions">
             <template #body="{ data }">
               <div class="flex gap-1">
-                <AppButton text rounded severity="secondary" icon="pi pi-wallet" aria-label="Cuenta corriente" tooltip="Cuenta corriente" @click="openAccount(data)" />
-                <AppButton text rounded severity="secondary" aria-label="Editar cliente" @click="edit(data)">
+                <AppButton v-if="auth.can('ventas')" text rounded severity="secondary" icon="pi pi-wallet" aria-label="Cuenta corriente" tooltip="Cuenta corriente" @click="openAccount(data)" />
+                <AppButton v-if="auth.can('clientes', 'editar')" text rounded severity="secondary" aria-label="Editar cliente" @click="edit(data)">
                   <AppIcon :icon="faPen" />
                 </AppButton>
-                <AppButton text rounded severity="danger" aria-label="Eliminar cliente" @click="remove(data)">
+                <AppButton v-if="auth.can('clientes', 'eliminar')" text rounded severity="danger" aria-label="Eliminar cliente" @click="remove(data)">
                   <AppIcon :icon="faTrash" />
                 </AppButton>
               </div>

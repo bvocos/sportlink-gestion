@@ -26,9 +26,11 @@ const estados: EstadoPedido[] = ['Abierto', 'Enviado', 'Recibido', 'Cancelado']
 const dateFormat = new Intl.DateTimeFormat('es-AR', { timeZone: 'UTC' })
 const formatDate = (value: string) => value ? dateFormat.format(new Date(`${value}T00:00:00Z`)) : '—'
 const formatDateTime = (value: string | null) => value ? new Date(value).toLocaleString('es-AR') : '—'
-const puedeEditar = computed(() => auth.can('stock', 'editar'))
-const puedeCrear = computed(() => auth.can('stock', 'crear'))
-const puedeEliminar = computed(() => auth.can('stock', 'eliminar'))
+const puedeEditar = computed(() => auth.can('pedidos', 'editar'))
+const puedeCrear = computed(() => auth.can('pedidos', 'crear'))
+const puedeRecibir = computed(() => auth.can('pedidos', 'recibir'))
+const puedeCancelar = computed(() => auth.can('pedidos', 'cancelar'))
+const puedeEliminar = computed(() => auth.can('pedidos', 'eliminar'))
 const activo = (x: any) => x.estado === 'Abierto' || x.estado === 'Enviado'
 const eliminable = (x: any) => x.estado === 'Abierto' && !x.fechaEnvio
 const diferenciaClase = (linea: any) => linea.cantidadRecibidaM2 == null ? '' : `ped-diff-${tipoDiferencia(linea.cantidadPedidaM2, linea.cantidadRecibidaM2)}`
@@ -78,7 +80,7 @@ onMounted(async () => {
   <section class="page compact-page">
     <div class="page-toolbar flex justify-content-between align-items-center gap-2 flex-wrap">
       <p class="page-desc text-color-secondary m-0">Pedidos de mercadería al proveedor. Al recibirlos se ingresa el stock por color.</p>
-      <AppButton v-if="puedeCrear" label="Nuevo pedido" icon="pi pi-plus" size="small" @click="router.push('/pedidos/nuevo')" />
+      <AppButton label="Nuevo pedido" icon="pi pi-plus" size="small" :no-permission="!puedeCrear" @click="router.push('/pedidos/nuevo')" />
     </div>
     <div class="ped-filters mb-3">
       <InputText v-model="buscar" placeholder="N°, proveedor, producto o nota" @keyup.enter="filtrar" />
@@ -100,9 +102,9 @@ onMounted(async () => {
             <AppButton text rounded size="small" icon="pi pi-eye" aria-label="Ver pedido" @click="openDetail(data.id)" />
             <AppButton v-if="puedeEditar && activo(data)" text rounded size="small" icon="pi pi-pencil" aria-label="Editar pedido" @click="router.push(`/pedidos/${data.id}/editar`)" />
             <AppButton v-if="puedeEditar && data.estado === 'Abierto'" text rounded size="small" icon="pi pi-send" aria-label="Marcar como enviado" @click="enviar(data)" />
-            <AppButton v-if="puedeCrear && activo(data)" text rounded size="small" icon="pi pi-inbox" aria-label="Recibir mercadería" @click="router.push(`/pedidos/${data.id}/recibir`)" />
+            <AppButton v-if="puedeRecibir && activo(data)" text rounded size="small" icon="pi pi-inbox" aria-label="Recibir mercadería" @click="router.push(`/pedidos/${data.id}/recibir`)" />
             <AppButton text rounded size="small" icon="pi pi-file-pdf" aria-label="Descargar PDF" @click="descargarPdf(data.id, data.numero)" />
-            <AppButton v-if="puedeEditar && activo(data)" text rounded size="small" severity="secondary" icon="pi pi-ban" aria-label="Cancelar pedido" @click="pedirCancelacion(data)" />
+            <AppButton v-if="puedeCancelar && activo(data)" text rounded size="small" severity="secondary" icon="pi pi-ban" aria-label="Cancelar pedido" @click="pedirCancelacion(data)" />
             <AppButton v-if="puedeEliminar && eliminable(data)" text rounded size="small" severity="danger" icon="pi pi-trash" aria-label="Eliminar pedido" @click="eliminar(data)" />
           </div>
         </template>
@@ -130,8 +132,8 @@ onMounted(async () => {
           <AppButton v-if="puedeEditar && activo(detail)" label="Editar" icon="pi pi-pencil" severity="secondary" size="small" @click="router.push(`/pedidos/${detail.id}/editar`)" />
           <AppButton v-if="puedeEditar && detail.estado === 'Abierto'" label="Marcar como enviado" icon="pi pi-send" size="small" @click="enviar(detail)" />
           <AppButton v-if="puedeEditar && detail.estado === 'Enviado'" label="Reabrir" icon="pi pi-replay" severity="secondary" size="small" @click="reabrir(detail)" />
-          <AppButton v-if="puedeCrear && activo(detail)" label="Recibir mercadería" icon="pi pi-inbox" size="small" @click="router.push(`/pedidos/${detail.id}/recibir`)" />
-          <AppButton v-if="puedeEditar && activo(detail)" label="Cancelar pedido" severity="danger" text size="small" @click="pedirCancelacion(detail)" />
+          <AppButton v-if="puedeRecibir && activo(detail)" label="Recibir mercadería" icon="pi pi-inbox" size="small" @click="router.push(`/pedidos/${detail.id}/recibir`)" />
+          <AppButton v-if="puedeCancelar && activo(detail)" label="Cancelar pedido" severity="danger" text size="small" @click="pedirCancelacion(detail)" />
         </div>
         <DataTable :value="detail.lineas" class="imp-detail-table">
           <template #empty><div class="text-center py-3 text-color-secondary">El pedido todavía no tiene productos.</div></template>

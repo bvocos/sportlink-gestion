@@ -646,6 +646,7 @@ onBeforeUnmount(() => { if (resumenTimer) clearTimeout(resumenTimer); releaseCom
             <div class="cuotas-actions">
               <template v-if="tab === 'pendientes'">
                 <AppButton
+                  v-if="auth.can('cuotas', 'registrarPago')"
                   tooltip="Registrar pago"
                   icon="pi pi-wallet"
                   size="small"
@@ -677,6 +678,7 @@ onBeforeUnmount(() => { if (resumenTimer) clearTimeout(resumenTimer); releaseCom
                   @click="downloadRecibo(c.id)"
                 />
                 <AppButton
+                  v-if="auth.can('cuotas', 'anularPago')"
                   tooltip="Anular cobro"
                   icon="pi pi-times-circle"
                   size="small"
@@ -688,6 +690,7 @@ onBeforeUnmount(() => { if (resumenTimer) clearTimeout(resumenTimer); releaseCom
                 />
               </template>
               <AppButton
+                v-if="auth.can('cuotas', 'editar')"
                 tooltip="Editar vencimiento"
                 icon="pi pi-calendar"
                 size="small"

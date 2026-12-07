@@ -8,6 +8,7 @@ import Message from 'primevue/message'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { faDownload, faEye, faPen, faTrash } from '@/shared/icons'
 import { http, apiErrorMessage } from '@/shared/api/httpClient'
+import { auth } from '@/auth'
 import { confirmAction, notify } from '@/shared/uiFeedback'
 import { TABLE_ROWS, TABLE_ROWS_OPTIONS } from '@/shared/tablePagination'
 
@@ -100,9 +101,10 @@ onBeforeUnmount(closePreview)
   <section class="page compact-page">
     <div class="page-toolbar flex justify-content-between align-items-center flex-wrap gap-3">
       <p class="page-desc text-color-secondary m-0">Propuestas comerciales en USD listas para enviar.</p>
-      <RouterLink to="/presupuestos/nuevo">
+      <RouterLink v-if="auth.can('presupuestos', 'crear')" to="/presupuestos/nuevo">
         <AppButton label="Nuevo presupuesto" icon="pi pi-plus" />
       </RouterLink>
+      <AppButton v-else no-permission label="Nuevo presupuesto" icon="pi pi-plus" />
     </div>
 
     <Message v-if="error" severity="error" class="mb-3" :closable="false">{{ error }}</Message>
@@ -120,7 +122,7 @@ onBeforeUnmount(closePreview)
           <div class="text-center py-5">
             <p class="font-bold mb-2">Todavía no hay presupuestos</p>
             <p class="text-color-secondary mb-3">Armá una propuesta en USD lista para enviar al cliente.</p>
-            <RouterLink to="/presupuestos/nuevo">
+            <RouterLink v-if="auth.can('presupuestos', 'crear')" to="/presupuestos/nuevo">
               <AppButton label="Nuevo presupuesto" icon="pi pi-plus" />
             </RouterLink>
           </div>
@@ -156,12 +158,12 @@ onBeforeUnmount(closePreview)
               <AppButton text rounded severity="secondary" title="Descargar PDF" @click="pdf(data)">
                 <AppIcon :icon="faDownload" />
               </AppButton>
-              <RouterLink :to="`/presupuestos/${data.id}/editar`">
+              <RouterLink v-if="auth.can('presupuestos', 'editar')" :to="`/presupuestos/${data.id}/editar`">
                 <AppButton text rounded severity="secondary" title="Editar presupuesto">
                   <AppIcon :icon="faPen" />
                 </AppButton>
               </RouterLink>
-              <AppButton text rounded severity="danger" title="Eliminar presupuesto" @click="remove(data)">
+              <AppButton v-if="auth.can('presupuestos', 'eliminar')" text rounded severity="danger" title="Eliminar presupuesto" @click="remove(data)">
                 <AppIcon :icon="faTrash" />
               </AppButton>
             </div>
