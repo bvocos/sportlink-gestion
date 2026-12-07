@@ -1,4 +1,4 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHistory, type RouteLocationNormalized } from 'vue-router'
 import { auth } from './auth'
 import { branchContext } from './branchContext'
 import { usaImportacionesActivas, usaPedidosActivos } from './sucursalConfig'
@@ -12,6 +12,8 @@ const permissionRoutes: Record<string, string> = {
   cuotas: '/cuotas',
   caja: '/caja',
   stock: '/stock',
+  importaciones: '/importaciones',
+  pedidos: '/pedidos',
   gastos: '/gastos',
   rentabilidad: '/rentabilidad',
   administracion: '/admin'
@@ -24,19 +26,19 @@ const routes = [
   { path: '/sin-acceso', name: 'sin-acceso', component: () => import('./views/NoAccessView.vue'), meta: { title: 'Sin acceso' } },
   { path: '/', component: () => import('./views/DashboardView.vue'), meta: { permission: 'dashboard', title: 'Inicio' } },
   { path: '/ventas', component: () => import('./views/VentasView.vue'), meta: { permission: 'ventas', title: 'Ventas' } },
-  { path: '/ventas/nueva', component: () => import('./views/NuevaVentaView.vue'), meta: { permission: 'ventas', title: 'Nueva venta' } },
-  { path: '/ventas/:id/editar', component: () => import('./views/NuevaVentaView.vue'), meta: { permission: 'ventas', title: 'Editar venta' } },
+  { path: '/ventas/nueva', component: () => import('./views/NuevaVentaView.vue'), meta: { permission: 'ventas', action: 'crear', title: 'Nueva venta' } },
+  { path: '/ventas/:id/editar', component: () => import('./views/NuevaVentaView.vue'), meta: { permission: 'ventas', action: 'editar', title: 'Editar venta' } },
   { path: '/stock', name: 'stock', component: () => import('./views/StockView.vue'), meta: { permission: 'stock', title: 'Stock' } },
-  { path: '/importaciones', name: 'importaciones', component: () => import('./views/ImportacionesView.vue'), meta: { permission: 'stock', title: 'Importaciones' } },
-  { path: '/importaciones/recepcion', component: () => import('./views/RecepcionImportacionView.vue'), meta: { permission: 'stock', action: 'crear', title: 'Nueva recepción' } },
-  { path: '/importaciones/:id/recepcion', component: () => import('./views/RecepcionImportacionView.vue'), meta: { permission: 'stock', action: 'crear', title: 'Agregar mercadería' } },
-  { path: '/pedidos', name: 'pedidos', component: () => import('./views/PedidosView.vue'), meta: { permission: 'stock', title: 'Pedidos' } },
-  { path: '/pedidos/nuevo', component: () => import('./views/PedidoFormView.vue'), meta: { permission: 'stock', action: 'crear', title: 'Nuevo pedido' } },
-  { path: '/pedidos/:id/editar', component: () => import('./views/PedidoFormView.vue'), meta: { permission: 'stock', action: 'editar', title: 'Editar pedido' } },
-  { path: '/pedidos/:id/recibir', component: () => import('./views/RecepcionPedidoView.vue'), meta: { permission: 'stock', action: 'crear', title: 'Recibir pedido' } },
+  { path: '/importaciones', name: 'importaciones', component: () => import('./views/ImportacionesView.vue'), meta: { permission: 'importaciones', title: 'Importaciones' } },
+  { path: '/importaciones/recepcion', component: () => import('./views/RecepcionImportacionView.vue'), meta: { permission: 'importaciones', action: 'crear', title: 'Nueva recepción' } },
+  { path: '/importaciones/:id/recepcion', component: () => import('./views/RecepcionImportacionView.vue'), meta: { permission: 'importaciones', action: 'crear', title: 'Agregar mercadería' } },
+  { path: '/pedidos', name: 'pedidos', component: () => import('./views/PedidosView.vue'), meta: { permission: 'pedidos', title: 'Pedidos' } },
+  { path: '/pedidos/nuevo', component: () => import('./views/PedidoFormView.vue'), meta: { permission: 'pedidos', action: 'crear', title: 'Nuevo pedido' } },
+  { path: '/pedidos/:id/editar', component: () => import('./views/PedidoFormView.vue'), meta: { permission: 'pedidos', action: 'editar', title: 'Editar pedido' } },
+  { path: '/pedidos/:id/recibir', component: () => import('./views/RecepcionPedidoView.vue'), meta: { permission: 'pedidos', action: 'recibir', title: 'Recibir pedido' } },
   { path: '/presupuestos', component: () => import('./views/PresupuestosView.vue'), meta: { permission: 'presupuestos', title: 'Presupuestos' } },
-  { path: '/presupuestos/nuevo', component: () => import('./views/NuevoPresupuestoView.vue'), meta: { permission: 'presupuestos', title: 'Nuevo presupuesto' } },
-  { path: '/presupuestos/:id/editar', component: () => import('./views/NuevoPresupuestoView.vue'), meta: { permission: 'presupuestos', title: 'Editar presupuesto' } },
+  { path: '/presupuestos/nuevo', component: () => import('./views/NuevoPresupuestoView.vue'), meta: { permission: 'presupuestos', action: 'crear', title: 'Nuevo presupuesto' } },
+  { path: '/presupuestos/:id/editar', component: () => import('./views/NuevoPresupuestoView.vue'), meta: { permission: 'presupuestos', action: 'editar', title: 'Editar presupuesto' } },
   { path: '/entregas', component: () => import('./views/EntregasView.vue'), meta: { permission: 'entregas', title: 'Entregas' } },
   { path: '/clientes', component: () => import('./views/ClientesView.vue'), meta: { permission: 'clientes', title: 'Clientes' } },
   { path: '/cuotas', component: () => import('./views/CuotasView.vue'), meta: { permission: 'cuotas', title: 'Cuotas' } },
@@ -49,20 +51,26 @@ const routes = [
   { path: '/auditoria', component: () => import('./views/AuditoriaView.vue'), meta: { admin: true, title: 'Auditoría' } }
 ]
 
+/** Módulos que dependen de una bandera de la sucursal. */
+function moduloDisponible(modulo: string) {
+  if (modulo === 'importaciones') return usaImportacionesActivas(branchContext.state.active, auth.state.user)
+  if (modulo === 'pedidos') return usaPedidosActivos(branchContext.state.active, auth.state.user)
+  return true
+}
+
 function landingPage() {
   const user = auth.state.user
   if (!user) return '/login'
   if (user.debeCambiarPassword) return '/cambiar-password'
   if (user.rol === 'Administrador') return '/'
-  const permission = Object.keys(permissionRoutes).find(value => auth.can(value, 'ver'))
+  const permission = Object.keys(permissionRoutes).find(value => auth.can(value, 'ver') && moduloDisponible(value))
   return permission ? permissionRoutes[permission] : '/sin-acceso'
 }
 
 const router = createRouter({ history: createWebHistory(), routes })
 
-router.beforeEach(async to => {
-  if (!auth.state.checked) await auth.check()
-
+/** Decide si se puede entrar a la ruta (true) o a dónde redirigir. */
+function destino(to: RouteLocationNormalized) {
   if (to.meta.public)
     return auth.state.user ? landingPage() : true
   if (!auth.state.user)
@@ -92,7 +100,19 @@ router.beforeEach(async to => {
   if (permission && action && !auth.can(permission, action))
     return landingPage()
   return true
+}
+
+router.beforeEach(async to => {
+  if (!auth.state.checked) await auth.check()
+  return destino(to)
 })
+
+/** Tras refrescar la sesión: si la pantalla actual ya no está permitida, se sale de ella. */
+export async function revalidarRutaActual() {
+  const actual = router.currentRoute.value
+  const resultado = destino(actual)
+  if (resultado && resultado !== true && resultado !== actual.fullPath) await router.replace(resultado)
+}
 
 router.afterEach(to => {
   const title = to.meta.title as string | undefined

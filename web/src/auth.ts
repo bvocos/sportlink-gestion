@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { http } from '@/shared/api/httpClient'
+import { http, onForbidden } from '@/shared/api/httpClient'
 import { branchContext } from '@/branchContext'
 
 export interface Session {
@@ -25,6 +25,13 @@ export function canInMatrix(matrix: PermissionMatrix | string[] | undefined, mod
 
 const state = reactive<{ user: Session | null; checked: boolean }>({ user: null, checked: false })
 let checkPromise: Promise<Session | null> | null = null
+
+/** Cada cuánto se vuelve a pedir /auth/me mientras la pestaña está visible, y el mínimo entre dos refrescos. */
+export const REFRESH_INTERVAL_MS = 60_000
+export const REFRESH_MIN_GAP_MS = 10_000
+let lastRefresh = 0
+let refreshPromise: Promise<void> | null = null
+let liveTimer: ReturnType<typeof setInterval> | null = null
 
 const delay = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds))
 
@@ -80,6 +87,40 @@ export const auth = {
   can(module: string, action = 'ver') {
     return !!state.user &&
       (state.user.rol === 'Administrador' || canInMatrix(state.user.permisos, module, action))
+  },
+  /**
+   * Vuelve a leer la sesión para aplicar cambios de permisos sin volver a ingresar.
+   * Si la sesión ya no es válida (usuario desactivado o eliminado) lleva al login con un mensaje.
+   */
+  async refresh(force = false) {
+    if (!state.user) return
+    if (refreshPromise) return refreshPromise
+    if (!force && Date.now() - lastRefresh < REFRESH_MIN_GAP_MS) return
+    lastRefresh = Date.now()
+    refreshPromise = (async () => {
+      try {
+        state.user = (await http.get('/auth/me', { headers: { 'Cache-Control': 'no-cache' } })).data
+      } catch (error: any) {
+        if (error?.response?.status === 401) {
+          state.user = null
+          if (typeof window !== 'undefined' && window.location.pathname !== '/login') window.location.assign('/login?expired=1')
+        }
+        // Sin conexión u otro error: se conserva la sesión actual y se reintenta en el próximo ciclo.
+      }
+    })()
+    try { await refreshPromise }
+    finally { refreshPromise = null }
+  },
+  /** Refresca al volver a la pestaña, cada minuto mientras está visible y ante un 403. */
+  startLiveRefresh() {
+    if (typeof window === 'undefined' || liveTimer) return
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void auth.refresh()
+    })
+    liveTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') void auth.refresh()
+    }, REFRESH_INTERVAL_MS)
+    onForbidden(() => void auth.refresh())
   },
   canVerMontos(module: 'ventas' | 'cuotas') {
     return !!state.user && (state.user.rol === 'Administrador' || state.user.permisos?.[`${module}.verMontos`] === true)

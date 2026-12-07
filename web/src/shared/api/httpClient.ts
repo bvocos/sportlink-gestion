@@ -15,9 +15,13 @@ export function apiErrorMessage(error:any,fallback='No se pudo completar la oper
   return data?.detail??data?.message??data?.title??(error.response.status>=500?'El servidor encontró un error. Intentá nuevamente o revisá la terminal del backend.':fallback)
 }
 let redirecting=false
+let forbiddenHandler:(()=>void)|null=null
+/** Se llama ante un 403: los permisos pudieron cambiar, así que se refresca la sesión (con límite, sin bucles). */
+export function onForbidden(handler:(()=>void)|null){forbiddenHandler=handler}
 http.interceptors.response.use(response=>response,error=>{
   const url=String(error.config?.url??'')
   const isAuthBootstrap=url.includes('/auth/login')||url.includes('/auth/me')
+  if(error.response?.status===403&&!url.includes('/auth/'))forbiddenHandler?.()
   const isAlreadyOnLogin=window.location.pathname==='/login'
   if(error.response?.status===401&&!isAuthBootstrap&&!isAlreadyOnLogin&&!redirecting){
     redirecting=true

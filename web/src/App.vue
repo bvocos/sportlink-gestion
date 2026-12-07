@@ -29,6 +29,7 @@ import {
 } from '@/shared/icons'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { auth } from './auth'
+import { revalidarRutaActual } from './router'
 import { http } from './shared/api/httpClient'
 import DolarBlueWidget from './shared/components/DolarBlueWidget.vue'
 import Select from 'primevue/select'
@@ -73,8 +74,8 @@ const allGroups: NavGroup[] = [
       { to: '/', label: 'Inicio', icon: faHouse, permission: 'dashboard' },
       { to: '/ventas', label: 'Ventas', icon: faCartShopping, permission: 'ventas' },
       { to: '/stock', label: 'Stock', icon: faStock, permission: 'stock' },
-      { to: '/importaciones', label: 'Importaciones', icon: faClipboardList, permission: 'stock' },
-      { to: '/pedidos', label: 'Pedidos', icon: faPedidos, permission: 'stock' },
+      { to: '/importaciones', label: 'Importaciones', icon: faClipboardList, permission: 'importaciones' },
+      { to: '/pedidos', label: 'Pedidos', icon: faPedidos, permission: 'pedidos' },
       { to: '/presupuestos', label: 'Presupuestos', icon: faFileLines, permission: 'presupuestos' },
       { to: '/entregas', label: 'Entregas', icon: faTruck, permission: 'entregas' },
       { to: '/clientes', label: 'Clientes', icon: faUsers, permission: 'clientes' },
@@ -181,6 +182,7 @@ onMounted(() => {
   checkSystem()
   connectivityTimer = window.setInterval(checkSystem, 30000)
   loadSucursales()
+  auth.startLiveRefresh()
 })
 
 onBeforeUnmount(() => {
@@ -193,6 +195,10 @@ onBeforeUnmount(() => {
 
 watch(() => route.path, closeMenu)
 watch(() => branchContext.state.version, loadSucursales)
+// Permisos cambiados en vivo: si la pantalla actual dejó de estar permitida, se sale de ella.
+watch(() => auth.state.user, (actual, anterior) => {
+  if (actual && anterior && actual.id === anterior.id) void revalidarRutaActual()
+})
 </script>
 
 <template>
