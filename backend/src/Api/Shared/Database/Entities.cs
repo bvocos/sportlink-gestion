@@ -19,6 +19,8 @@ public enum TipoCuentaCaja { Efectivo = 0, Banco = 1 }
 public enum EstadoLoteStock { Disponible, Vendido }
 public enum EstadoPresupuesto { Borrador, Enviado, Aceptado, Rechazado, Vencido }
 public enum EstadoPedido { Abierto, Enviado, Recibido, Cancelado }
+/// <summary>Comportamiento de un estado de seguimiento: Abierto sigue en seguimiento; Ganado y Perdido lo cierran.</summary>
+public enum TipoEstadoSeguimiento { Abierto, Ganado, Perdido }
 public sealed class Deposito : AuditableEntity
 {
     public Guid? SucursalId { get; set; }
@@ -55,6 +57,10 @@ public sealed class Sucursal : AuditableEntity
     public bool UsaCuentasCaja { get; set; }
     /// <summary>true = la sucursal usa el módulo de Pedidos (por ahora solo sin importaciones). Se activa a mano.</summary>
     public bool UsaPedidos { get; set; }
+    /// <summary>true = muestra a quién recontactar a los 7 y 20 días de cada presupuesto. Se activa a mano.</summary>
+    public bool UsaSeguimientoPresupuestos { get; set; }
+    /// <summary>Presupuestos con Fecha igual o posterior entran al seguimiento. Se fija al activarlo por primera vez.</summary>
+    public DateOnly? SeguimientoPresupuestosDesde { get; set; }
     // Textos opcionales del PDF de presupuesto. null = se usa el texto estándar (ver PresupuestoPdf).
     public string? PresupuestoTextoFinanciacion { get; set; }
     public string? PresupuestoTextoEntrega { get; set; }
@@ -340,6 +346,30 @@ public sealed class Presupuesto : AuditableEntity, ISucursalScoped
     public decimal EntregaFinanciada { get; set; }
     public string? Observaciones { get; set; }
     public List<PresupuestoLinea> Lineas { get; set; } = [];
+}
+/// <summary>Estado de seguimiento comercial de presupuestos, configurable por sucursal.</summary>
+public sealed class EstadoSeguimiento : AuditableEntity, ISucursalScoped
+{
+    public Guid SucursalId { get; set; } public Sucursal Sucursal { get; set; } = null!;
+    public string Nombre { get; set; } = "";
+    public TipoEstadoSeguimiento Tipo { get; set; }
+    public int Orden { get; set; }
+    public bool Activo { get; set; } = true;
+    /// <summary>Estados iniciales: se pueden renombrar y desactivar, pero no cambiar su tipo.</summary>
+    public bool EsDelSistema { get; set; }
+}
+/// <summary>Contacto con el cliente por un presupuesto. No se edita ni se borra.</summary>
+public sealed class PresupuestoContacto : AuditableEntity
+{
+    public Guid PresupuestoId { get; set; } public Presupuesto Presupuesto { get; set; } = null!;
+    public Guid EstadoSeguimientoId { get; set; } public EstadoSeguimiento EstadoSeguimiento { get; set; } = null!;
+    /// <summary>Fecha argentina del registro.</summary>
+    public DateOnly Fecha { get; set; }
+    public DateTimeOffset FechaHora { get; set; }
+    public string Usuario { get; set; } = "sistema";
+    public string? Nota { get; set; }
+    /// <summary>Solo para estados de tipo Abierto.</summary>
+    public DateOnly? ProximoContacto { get; set; }
 }
 public sealed class PresupuestoLinea : AuditableEntity
 {

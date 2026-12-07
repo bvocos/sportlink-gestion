@@ -31,6 +31,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<CobroVenta> CobrosVenta => Set<CobroVenta>();
     public DbSet<CuentaCaja> CuentasCaja => Set<CuentaCaja>();
     public DbSet<Pedido> Pedidos => Set<Pedido>(); public DbSet<PedidoLinea> PedidoLineas => Set<PedidoLinea>();
+    public DbSet<EstadoSeguimiento> EstadosSeguimiento => Set<EstadoSeguimiento>();
+    public DbSet<PresupuestoContacto> PresupuestoContactos => Set<PresupuestoContacto>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -45,6 +47,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<PresupuestoLinea>().HasQueryFilter(x => CurrentSucursalId != null && x.Presupuesto.SucursalId == CurrentSucursalId);
         b.Entity<Pedido>().HasQueryFilter(x => CurrentSucursalId != null && x.SucursalId == CurrentSucursalId);
         b.Entity<PedidoLinea>().HasQueryFilter(x => CurrentSucursalId != null && x.Pedido.SucursalId == CurrentSucursalId);
+        b.Entity<EstadoSeguimiento>().HasQueryFilter(x => CurrentSucursalId != null && x.SucursalId == CurrentSucursalId);
+        b.Entity<PresupuestoContacto>().HasQueryFilter(x => CurrentSucursalId != null && x.Presupuesto.SucursalId == CurrentSucursalId);
         b.Entity<Gasto>().HasQueryFilter(x => CurrentSucursalId != null && x.SucursalId == CurrentSucursalId);
         b.Entity<CuentaCaja>().HasQueryFilter(x => CurrentSucursalId != null && x.SucursalId == CurrentSucursalId);
         b.Entity<CuentaCaja>().Property(x => x.Nombre).HasMaxLength(80);
@@ -92,6 +96,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<Sucursal>().Property(x => x.IngresosBrutos).HasMaxLength(50);
         b.Entity<Sucursal>().Property(x => x.UsaImportaciones).HasDefaultValue(true);
         b.Entity<Sucursal>().Property(x => x.UsaPedidos).HasDefaultValue(false);
+        b.Entity<Sucursal>().Property(x => x.UsaSeguimientoPresupuestos).HasDefaultValue(false);
         b.Entity<Sucursal>().Property(x => x.PresupuestoTextoFinanciacion).HasMaxLength(SucursalTextosPresupuesto.MaxFinanciacion);
         b.Entity<Sucursal>().Property(x => x.PresupuestoTextoEntrega).HasMaxLength(SucursalTextosPresupuesto.MaxEntrega);
         b.Entity<Sucursal>().Property(x => x.PresupuestoTextoGarantia).HasMaxLength(SucursalTextosPresupuesto.MaxGarantia);
@@ -194,6 +199,15 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<Pedido>().HasOne(x => x.DepositoRecepcion).WithMany().HasForeignKey(x => x.DepositoRecepcionId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<Pedido>().HasMany(x => x.Lineas).WithOne(x => x.Pedido).HasForeignKey(x => x.PedidoId).OnDelete(DeleteBehavior.Cascade);
         b.Entity<PedidoLinea>().Property(x => x.Color).HasMaxLength(100).HasColumnType("citext");
+        b.Entity<EstadoSeguimiento>().Property(x => x.Nombre).HasMaxLength(60).HasColumnType("citext");
+        b.Entity<EstadoSeguimiento>().Property(x => x.Tipo).HasConversion<string>().HasMaxLength(20);
+        b.Entity<EstadoSeguimiento>().HasIndex(x => new { x.SucursalId, x.Nombre }).IsUnique();
+        b.Entity<EstadoSeguimiento>().HasOne(x => x.Sucursal).WithMany().HasForeignKey(x => x.SucursalId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<PresupuestoContacto>().Property(x => x.Usuario).HasMaxLength(150);
+        b.Entity<PresupuestoContacto>().Property(x => x.Nota).HasMaxLength(500);
+        b.Entity<PresupuestoContacto>().HasIndex(x => new { x.PresupuestoId, x.FechaHora });
+        b.Entity<PresupuestoContacto>().HasOne(x => x.Presupuesto).WithMany().HasForeignKey(x => x.PresupuestoId).OnDelete(DeleteBehavior.Cascade);
+        b.Entity<PresupuestoContacto>().HasOne(x => x.EstadoSeguimiento).WithMany().HasForeignKey(x => x.EstadoSeguimientoId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<PedidoLinea>().Property(x => x.Nota).HasMaxLength(200);
         b.Entity<PedidoLinea>().Property(x => x.CantidadPedidaM2).HasColumnType("decimal(18,2)");
         b.Entity<PedidoLinea>().Property(x => x.CantidadRecibidaM2).HasColumnType("decimal(18,2)");
@@ -307,7 +321,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     private static bool IsSensitive(string name) => name.Contains("Password", StringComparison.OrdinalIgnoreCase) || name.Contains("Hash", StringComparison.OrdinalIgnoreCase);
 
     private static object? Printable(object? value) => value is DateOnly date ? date.ToString("yyyy-MM-dd") : value;
-    private static string ModuleFor(string entity) => entity switch { "Venta" or "Remito" or "CobroVenta" => "Ventas", "Cuota" => "Cuotas", "MovimientoCaja" => "Caja", "MovimientoStock" or "LoteStock" or "Rollo" or "Importacion" or "Pedido" or "PedidoLinea" => "Stock", "Gasto" => "Gastos", "Presupuesto" or "PresupuestoLinea" => "Presupuestos", "Cliente" => "Clientes", "Usuario" => "Usuarios", "CuentaCaja" => "Caja", "Deposito" or "Sucursal" or "SucursalLogo" or "TipoCesped" or "AlicuotaIva" or "Configuracion" => "Administración", _ => entity };
+    private static string ModuleFor(string entity) => entity switch { "Venta" or "Remito" or "CobroVenta" => "Ventas", "Cuota" => "Cuotas", "MovimientoCaja" => "Caja", "MovimientoStock" or "LoteStock" or "Rollo" or "Importacion" or "Pedido" or "PedidoLinea" => "Stock", "Gasto" => "Gastos", "Presupuesto" or "PresupuestoLinea" or "PresupuestoContacto" or "EstadoSeguimiento" => "Presupuestos", "Cliente" => "Clientes", "Usuario" => "Usuarios", "CuentaCaja" => "Caja", "Deposito" or "Sucursal" or "SucursalLogo" or "TipoCesped" or "AlicuotaIva" or "Configuracion" => "Administración", _ => entity };
 }
 
 public static class SeedData

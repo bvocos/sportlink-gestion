@@ -384,6 +384,48 @@ namespace Api.Migrations
                     b.ToTable("Depositos");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.EstadoSeguimiento", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Activo")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("EsDelSistema")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Nombre")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("citext");
+
+                    b.Property<int>("Orden")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("SucursalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Tipo")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SucursalId", "Nombre")
+                        .IsUnique();
+
+                    b.ToTable("EstadosSeguimiento");
+                });
+
             modelBuilder.Entity("Api.Shared.Database.Gasto", b =>
                 {
                     b.Property<Guid>("Id")
@@ -845,6 +887,51 @@ namespace Api.Migrations
                     b.ToTable("Presupuestos");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.PresupuestoContacto", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("EstadoSeguimientoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("Fecha")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset>("FechaHora")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Nota")
+                        .HasMaxLength(500)
+                        .HasColumnType("citext");
+
+                    b.Property<Guid>("PresupuestoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("ProximoContacto")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Usuario")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("citext");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EstadoSeguimientoId");
+
+                    b.HasIndex("PresupuestoId", "FechaHora");
+
+                    b.ToTable("PresupuestoContactos");
+                });
+
             modelBuilder.Entity("Api.Shared.Database.PresupuestoLinea", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1138,6 +1225,9 @@ namespace Api.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("citext");
 
+                    b.Property<DateOnly?>("SeguimientoPresupuestosDesde")
+                        .HasColumnType("date");
+
                     b.Property<string>("Telefono")
                         .HasMaxLength(50)
                         .HasColumnType("citext");
@@ -1154,6 +1244,11 @@ namespace Api.Migrations
                         .HasDefaultValue(true);
 
                     b.Property<bool>("UsaPedidos")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<bool>("UsaSeguimientoPresupuestos")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
                         .HasDefaultValue(false);
@@ -1563,6 +1658,17 @@ namespace Api.Migrations
                     b.Navigation("Sucursal");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.EstadoSeguimiento", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Sucursal", "Sucursal")
+                        .WithMany()
+                        .HasForeignKey("SucursalId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Sucursal");
+                });
+
             modelBuilder.Entity("Api.Shared.Database.Gasto", b =>
                 {
                     b.HasOne("Api.Shared.Database.Sucursal", "Sucursal")
@@ -1754,6 +1860,25 @@ namespace Api.Migrations
                     b.Navigation("Deposito");
 
                     b.Navigation("Sucursal");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.PresupuestoContacto", b =>
+                {
+                    b.HasOne("Api.Shared.Database.EstadoSeguimiento", "EstadoSeguimiento")
+                        .WithMany()
+                        .HasForeignKey("EstadoSeguimientoId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Api.Shared.Database.Presupuesto", "Presupuesto")
+                        .WithMany()
+                        .HasForeignKey("PresupuestoId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("EstadoSeguimiento");
+
+                    b.Navigation("Presupuesto");
                 });
 
             modelBuilder.Entity("Api.Shared.Database.PresupuestoLinea", b =>
