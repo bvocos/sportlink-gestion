@@ -19,7 +19,7 @@ export interface CuentaCaja {
 
 export type TipoMovimientoManual = 'Ingreso' | 'Retiro'
 
-export const SOLO_ADMIN_RETIRO_BANCO = 'Solo un administrador puede retirar dinero de cajas de banco.'
+export const SIN_PERMISO_RETIRO_BANCO = 'No tenés permiso para retirar dinero de cajas de banco.'
 export const SIN_PERMISO_INGRESO_BANCO = 'No tenés permiso para ingresar dinero en cajas de banco.'
 
 export function nombreMoneda(moneda: MonedaCaja) {
@@ -56,24 +56,21 @@ export function medioPagoPorCaja(cuenta?: Pick<CuentaCaja, 'tipo'> | null) {
 
 /**
  * Ingresar / Retirar dinero a mano (misma regla que el servidor; las transferencias y los cobros no pasan por acá).
- * Efectivo: cualquiera con caja.crear. Banco: ingresar con caja.ingresarBanco o siendo administrador; retirar solo el administrador.
+ * Efectivo: cualquiera con caja.crear. Banco (ingresos y retiros): con caja.moverBanco o siendo administrador.
  */
 export function puedeMoverCaja(cuenta: Pick<CuentaCaja, 'tipo'> | null | undefined, esAdministrador: boolean,
-  tipo: TipoMovimientoManual, puedeIngresarBanco: boolean) {
-  if (!cuenta) return false
-  if (cuenta.tipo !== 'Banco' || esAdministrador) return true
-  return tipo === 'Ingreso' && puedeIngresarBanco
+  puedeMoverBanco: boolean) {
+  return !!cuenta && (cuenta.tipo !== 'Banco' || esAdministrador || puedeMoverBanco)
 }
 
-/** Motivo por el que las cajas de banco quedan bloqueadas en el movimiento elegido. */
+/** Motivo por el que las cajas de banco quedan bloqueadas, según el movimiento elegido. */
 export function motivoBancoBloqueado(tipo: TipoMovimientoManual) {
-  return tipo === 'Retiro' ? SOLO_ADMIN_RETIRO_BANCO : SIN_PERMISO_INGRESO_BANCO
+  return tipo === 'Retiro' ? SIN_PERMISO_RETIRO_BANCO : SIN_PERMISO_INGRESO_BANCO
 }
 
-/** Ingresar / Retirar dinero: las cajas que el usuario no puede mover en ese tipo de movimiento quedan bloqueadas. */
-export function opcionesMovimientoManual(cuentas: CuentaCaja[], esAdministrador: boolean,
-  tipo: TipoMovimientoManual, puedeIngresarBanco: boolean) {
-  return opcionesCaja(cuentas).map(x => ({ ...x, bloqueada: !puedeMoverCaja(x, esAdministrador, tipo, puedeIngresarBanco) }))
+/** Ingresar / Retirar dinero: sin permiso, las cajas de banco quedan bloqueadas. */
+export function opcionesMovimientoManual(cuentas: CuentaCaja[], esAdministrador: boolean, puedeMoverBanco: boolean) {
+  return opcionesCaja(cuentas).map(x => ({ ...x, bloqueada: !puedeMoverCaja(x, esAdministrador, puedeMoverBanco) }))
 }
 
 /** Transferir entre cajas: todas las cajas activas, también las de banco, para cualquiera con permiso de caja. */

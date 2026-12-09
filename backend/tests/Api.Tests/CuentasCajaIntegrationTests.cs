@@ -136,7 +136,7 @@ public sealed class CuentasCajaIntegrationTests
             Assert.Equal(HttpStatusCode.Conflict, retiro.StatusCode);
             Assert.Contains("El retiro supera el saldo disponible en Caja chica (0,00)", await retiro.Content.ReadAsStringAsync());
 
-            // Permisos: el usuario no administrador sin caja.ingresarBanco mueve efectivo pero no bancos.
+            // Permisos: el usuario no administrador sin caja.moverBanco mueve efectivo pero no bancos.
             using var usuario = await LoginUser(factory, "cajero", "Test123!");
             var prohibido = await usuario.PostAsJsonAsync("/api/caja/movimientos", new { tipo = "Ingreso", monto = 1m, concepto = "x", cuentaCajaId = c.BancoUsd });
             Assert.Equal(HttpStatusCode.Forbidden, prohibido.StatusCode);
@@ -377,12 +377,12 @@ public sealed class CuentasCajaIntegrationTests
             using var consulta = await LoginUser(factory, "consulta", "Test123!");
             Assert.Equal(HttpStatusCode.Forbidden, (await TransferirRaw(consulta, c.EfectivoUsd, c.BancoUsd, 1m, null)).StatusCode);
 
-            // Sin caja.ingresarBanco: en Banco no ingresa ni retira; en efectivo, cualquiera con caja/crear.
+            // Sin caja.moverBanco: en Banco no ingresa ni retira; en efectivo, cualquiera con caja/crear.
             foreach (var tipo in new[] { "Ingreso", "Retiro" })
             {
                 var banco = await cajero.PostAsJsonAsync("/api/caja/movimientos", new { tipo, monto = 1m, concepto = "Ajuste", cuentaCajaId = c.BancoUsd });
                 Assert.Equal(HttpStatusCode.Forbidden, banco.StatusCode);
-                Assert.Contains(tipo == "Retiro" ? CuentasCajaService.SoloAdministradorRetiroBanco : CuentasCajaService.SinPermisoIngresoBanco,
+                Assert.Contains(tipo == "Retiro" ? CuentasCajaService.SinPermisoRetiroBanco : CuentasCajaService.SinPermisoIngresoBanco,
                     await banco.Content.ReadAsStringAsync());
                 Assert.Equal(HttpStatusCode.Created, (await cajero.PostAsJsonAsync("/api/caja/movimientos",
                     new { tipo, monto = 1m, concepto = "Ajuste", cuentaCajaId = c.EfectivoUsd })).StatusCode);
@@ -392,11 +392,11 @@ public sealed class CuentasCajaIntegrationTests
     }
 
     [Fact]
-    public async Task MovimientosManuales_EnBanco_IngresoConPermiso_RetiroSoloAdministrador()
+    public async Task MovimientosManuales_EnBanco_IngresoYRetiroConPermiso()
     {
         await WithDatabase("SportlinkCajasIngresoBanco", async factory =>
         {
-            await SeedUser(factory, "bancario", cajaIngresarBanco: true);
+            await SeedUser(factory, "bancario", cajaMoverBanco: true);
             await SeedUser(factory, "cajero");
             using var admin = await LoginAdmin(factory, Sf);
             var c = await SetupCajas(admin);
@@ -406,7 +406,7 @@ public sealed class CuentasCajaIntegrationTests
             Task<HttpResponseMessage> Mover(HttpClient cliente, string tipo, Guid caja) =>
                 cliente.PostAsJsonAsync("/api/caja/movimientos", new { tipo, monto = 10m, concepto = "Depósito", cuentaCajaId = caja });
 
-            // Con caja.crear y caja.ingresarBanco: ingresa en Banco, pero no retira; en efectivo, ambas cosas.
+            // Con caja.crear y caja.moverBanco: ingresa y retira en Banco y en efectivo.
             using var bancario = await LoginUser(factory, "bancario", "Test123!");
             var ingreso = await Mover(bancario, "Ingreso", c.BancoUsd);
             Assert.Equal(HttpStatusCode.Created, ingreso.StatusCode);
@@ -414,24 +414,31 @@ public sealed class CuentasCajaIntegrationTests
             Assert.Equal("bancario", creado.GetProperty("usuario").GetString());
             Assert.Equal("Depósito", creado.GetProperty("concepto").GetString());
             var retiro = await Mover(bancario, "Retiro", c.BancoUsd);
-            Assert.Equal(HttpStatusCode.Forbidden, retiro.StatusCode);
-            Assert.Contains(CuentasCajaService.SoloAdministradorRetiroBanco, await retiro.Content.ReadAsStringAsync());
+            Assert.Equal(HttpStatusCode.Created, retiro.StatusCode);
+            Assert.Equal("bancario", (await retiro.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("usuario").GetString());
+            // El retiro se sigue validando contra el saldo de la caja.
+            Assert.Equal(HttpStatusCode.Conflict, (await bancario.PostAsJsonAsync("/api/caja/movimientos",
+                new { tipo = "Retiro", monto = 10_000m, concepto = "x", cuentaCajaId = c.BancoUsd })).StatusCode);
             Assert.Equal(HttpStatusCode.Created, (await Mover(bancario, "Ingreso", c.EfectivoUsd)).StatusCode);
             Assert.Equal(HttpStatusCode.Created, (await Mover(bancario, "Retiro", c.EfectivoUsd)).StatusCode);
 
-            // Con caja.crear sin caja.ingresarBanco: ingreso en Banco 403 con su mensaje; en efectivo 201.
+            // Con caja.crear sin caja.moverBanco: ingreso y retiro en Banco 403, cada uno con su mensaje; en efectivo 201.
             using var cajero = await LoginUser(factory, "cajero", "Test123!");
             var sinPermiso = await Mover(cajero, "Ingreso", c.BancoUsd);
             Assert.Equal(HttpStatusCode.Forbidden, sinPermiso.StatusCode);
             Assert.Contains(CuentasCajaService.SinPermisoIngresoBanco, await sinPermiso.Content.ReadAsStringAsync());
+            var retiroSinPermiso = await Mover(cajero, "Retiro", c.BancoUsd);
+            Assert.Equal(HttpStatusCode.Forbidden, retiroSinPermiso.StatusCode);
+            Assert.Contains(CuentasCajaService.SinPermisoRetiroBanco, await retiroSinPermiso.Content.ReadAsStringAsync());
             Assert.Equal(HttpStatusCode.Created, (await Mover(cajero, "Ingreso", c.EfectivoUsd)).StatusCode);
+            Assert.Equal(HttpStatusCode.Created, (await Mover(cajero, "Retiro", c.EfectivoUsd)).StatusCode);
 
             // Administrador: ingresa y retira en Banco como siempre.
             Assert.Equal(HttpStatusCode.Created, (await Mover(admin, "Ingreso", c.BancoUsd)).StatusCode);
             Assert.Equal(HttpStatusCode.Created, (await Mover(admin, "Retiro", c.BancoUsd)).StatusCode);
 
-            // Banco dólares: 100 inicial + 10 (bancario) + 10 − 10 (administrador).
-            Assert.Equal(110m, Saldos(await Get(admin))["Banco dólares"]);
+            // Banco dólares: 100 inicial + 10 − 10 (bancario) + 10 − 10 (administrador).
+            Assert.Equal(100m, Saldos(await Get(admin))["Banco dólares"]);
         });
     }
 
@@ -465,7 +472,7 @@ public sealed class CuentasCajaIntegrationTests
     }
 
     private static async Task SeedUser(BranchApiFactory factory, string nombreUsuario = "cajero", bool cajaCrear = true, bool cajaTransferir = true,
-        bool cajaIngresarBanco = false)
+        bool cajaMoverBanco = false)
     {
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -474,7 +481,7 @@ public sealed class CuentasCajaIntegrationTests
         var permisos = PermisosMatriz.Todos();
         permisos.Modulos["caja"]["crear"] = cajaCrear;
         permisos.Modulos["caja"]["transferir"] = cajaTransferir;
-        permisos.Modulos["caja"]["ingresarBanco"] = cajaIngresarBanco;
+        permisos.Modulos["caja"]["moverBanco"] = cajaMoverBanco;
         var usuario = new Usuario
         {
             Nombre = nombreUsuario, NombreUsuario = nombreUsuario, Rol = "Usuario", Activo = true, DebeCambiarPassword = false,

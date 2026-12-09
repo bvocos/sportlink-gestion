@@ -34,14 +34,14 @@ public sealed class CuentasCajaRulesTests
     }
 
     [Fact]
-    public void Banco_IngresoConPermiso_RetiroSoloAdministrador()
+    public void Banco_IngresoYRetiroConPermisoOAdministrador()
     {
         var banco = new CuentaCaja { Tipo = TipoCuentaCaja.Banco };
         var efectivo = new CuentaCaja { Tipo = TipoCuentaCaja.Efectivo };
         static ClaimsPrincipal Usuario(string rol, params string[] permisos) => new(new ClaimsIdentity(
             permisos.Select(p => new Claim("permiso", p)).Prepend(new Claim(ClaimTypes.Role, rol)), "test"));
         var sinPermiso = Usuario("Usuario", "caja.ver", "caja.crear");
-        var conPermiso = Usuario("Usuario", "caja.ver", "caja.crear", "caja.ingresarBanco");
+        var conPermiso = Usuario("Usuario", "caja.ver", "caja.crear", "caja.moverBanco");
         var admin = Usuario("Administrador");
 
         foreach (var tipo in new[] { TipoMovimiento.Ingreso, TipoMovimiento.Retiro })
@@ -50,11 +50,11 @@ public sealed class CuentasCajaRulesTests
             Assert.True(CuentasCajaService.PuedeMoverManualmente(sinPermiso, efectivo, tipo));
             Assert.True(CuentasCajaService.PuedeMoverManualmente(conPermiso, efectivo, tipo));
             Assert.True(CuentasCajaService.PuedeMoverManualmente(admin, banco, tipo));
+            // Banco con caja.moverBanco: ingreso y retiro.
+            Assert.Null(CuentasCajaService.MotivoBloqueoManual(conPermiso, banco, tipo));
         }
         Assert.Equal(CuentasCajaService.SinPermisoIngresoBanco, CuentasCajaService.MotivoBloqueoManual(sinPermiso, banco, TipoMovimiento.Ingreso));
-        Assert.Null(CuentasCajaService.MotivoBloqueoManual(conPermiso, banco, TipoMovimiento.Ingreso));
-        Assert.Equal(CuentasCajaService.SoloAdministradorRetiroBanco, CuentasCajaService.MotivoBloqueoManual(sinPermiso, banco, TipoMovimiento.Retiro));
-        Assert.Equal(CuentasCajaService.SoloAdministradorRetiroBanco, CuentasCajaService.MotivoBloqueoManual(conPermiso, banco, TipoMovimiento.Retiro));
+        Assert.Equal(CuentasCajaService.SinPermisoRetiroBanco, CuentasCajaService.MotivoBloqueoManual(sinPermiso, banco, TipoMovimiento.Retiro));
     }
 
     [Fact]
