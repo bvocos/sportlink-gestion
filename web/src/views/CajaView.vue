@@ -17,8 +17,8 @@ import { branchContext } from "@/branchContext";
 import { TABLE_ROWS, TABLE_ROWS_OPTIONS } from "@/shared/tablePagination";
 import { montoEnUsd, validarCotizacion, type MonedaCaja } from "@/monedaCaja";
 import {
-  SOLO_ADMIN_BANCO, cajaPorDefecto, calcularTransferencia, etiquetaCaja, opcionesMovimientoManual, opcionesTransferencia, puedeMoverCaja, requiereCotizacion,
-  useCuentasCaja, type CuentaCaja,
+  cajaPorDefecto, calcularTransferencia, etiquetaCaja, motivoBancoBloqueado, opcionesMovimientoManual, opcionesTransferencia, puedeMoverCaja,
+  requiereCotizacion, useCuentasCaja, type CuentaCaja, type TipoMovimientoManual,
 } from "@/cuentasCaja";
 
 const activeBranchName = computed(() => branchContext.state.active?.nombre ?? auth.state.user?.sucursalNombre);
@@ -34,7 +34,7 @@ const data = ref<any>({ saldo: 0, movimientos: [], cuentas: [] }),
   observation = ref(""),
   observationError = ref("");
 const form = ref({
-  tipo: "Ingreso", monto: 0, concepto: "", moneda: "USD" as MonedaCaja, cotizacion: null as number | null,
+  tipo: "Ingreso" as TipoMovimientoManual, monto: 0, concepto: "", moneda: "USD" as MonedaCaja, cotizacion: null as number | null,
   cuentaCajaId: null as string | null,
 });
 const saving = ref(false);
@@ -47,14 +47,19 @@ const currencyOptions = [{ label: "Dólares", value: "USD" }, { label: "Pesos", 
 // Con varias cajas: la caja elegida define la moneda; sin ellas, sigue el selector de moneda de siempre.
 const cuentas = computed<CuentaCaja[]>(() => data.value.cuentas ?? []);
 const cuentasActivas = computed(() => cuentas.value.filter(x => x.activa !== false));
-const opcionesMovimiento = computed(() => opcionesMovimientoManual(cuentas.value, esAdmin.value));
+const puedeIngresarBanco = computed(() => auth.can("caja", "ingresarBanco"));
+const puedeMover = (cuenta: CuentaCaja | null, tipo: TipoMovimientoManual) =>
+  puedeMoverCaja(cuenta, esAdmin.value, tipo, puedeIngresarBanco.value);
+const opcionesMovimiento = computed(() => opcionesMovimientoManual(cuentas.value, esAdmin.value, form.value.tipo, puedeIngresarBanco.value));
 const opcionesOrigen = computed(() => opcionesTransferencia(cuentas.value));
 const opcionesFiltro = computed(() => [{ id: TODAS, etiqueta: "Todas las cajas" },
   ...cuentas.value.map(x => ({ id: x.id, etiqueta: etiquetaCaja(x) }))]);
 const cuentaForm = computed(() => cuentas.value.find(x => x.id === form.value.cuentaCajaId) ?? null);
 const monedaForm = computed<MonedaCaja>(() => usaCuentasCaja.value ? cuentaForm.value?.moneda ?? "USD" : form.value.moneda);
 const equivalentUsd = computed(() => montoEnUsd(form.value.monto, monedaForm.value, form.value.cotizacion));
-const hayBancoBloqueado = computed(() => !esAdmin.value && cuentasActivas.value.some(x => x.tipo === "Banco"));
+const hayBanco = computed(() => !esAdmin.value && cuentasActivas.value.some(x => x.tipo === "Banco"));
+// En el diálogo: hay cajas de banco que no puede usar en este tipo de movimiento (al ingresar con permiso, ninguna).
+const hayBancoBloqueado = computed(() => hayBanco.value && !puedeMover({ tipo: "Banco" } as CuentaCaja, form.value.tipo));
 
 // Con varias cajas conviven dólares y pesos: el código de moneda evita confundir dos "$".
 function formatSaldo(valor: number, moneda: MonedaCaja) {
@@ -74,7 +79,7 @@ async function load() {
 }
 
 function openForm(tipo: "Ingreso" | "Retiro") {
-  const disponibles = cuentasActivas.value.filter(x => puedeMoverCaja(x, esAdmin.value));
+  const disponibles = cuentasActivas.value.filter(x => puedeMover(x, tipo));
   form.value = { tipo, monto: 0, concepto: "", moneda: "USD", cotizacion: null, cuentaCajaId: usaCuentasCaja.value ? cajaPorDefecto(disponibles) : null };
   error.value = "";
   show.value = true;
@@ -87,7 +92,7 @@ function onCuentaChange() {
 
 async function save() {
   if (usaCuentasCaja.value && !cuentaForm.value) { error.value = "Elegí la caja."; return; }
-  if (usaCuentasCaja.value && !puedeMoverCaja(cuentaForm.value, esAdmin.value)) { error.value = SOLO_ADMIN_BANCO; return; }
+  if (usaCuentasCaja.value && !puedeMover(cuentaForm.value, form.value.tipo)) { error.value = motivoBancoBloqueado(form.value.tipo); return; }
   const currencyError = validarCotizacion(monedaForm.value, form.value.cotizacion);
   if (currencyError) { error.value = currencyError; return; }
   if (saving.value) return;
@@ -263,8 +268,14 @@ onMounted(async () => {
         <article class="card metric"><small>Pesos en caja</small><strong>{{ moneyArs.format(data.saldoArs ?? 0) }}</strong></article>
       </div>
 
-      <Message v-if="usaCuentasCaja && hayBancoBloqueado" severity="info" class="mb-2" :closable="false">
-        Las cajas de banco solo las mueve a mano (ingresos y retiros) un administrador. Cualquier usuario puede transferir entre cajas y los cobros de ventas y cuotas pueden ir al banco.
+      <Message v-if="usaCuentasCaja && hayBanco" severity="info" class="mb-2" :closable="false">
+        <template v-if="puedeIngresarBanco">
+          Podés ingresar dinero en las cajas de banco; retirarlo a mano es solo del administrador.
+        </template>
+        <template v-else>
+          Para ingresar dinero a mano en las cajas de banco hace falta el permiso correspondiente, y los retiros son solo del administrador.
+        </template>
+        Cualquier usuario puede transferir entre cajas y los cobros de ventas y cuotas pueden ir al banco.
       </Message>
 
       <div v-if="usaCuentasCaja" class="caja-filtro flex align-items-center gap-2 mb-2">
@@ -342,7 +353,7 @@ onMounted(async () => {
             <label for="movimientoCaja">Caja</label>
             <Select input-id="movimientoCaja" v-model="form.cuentaCajaId" :options="opcionesMovimiento" option-label="etiqueta"
               option-value="id" option-disabled="bloqueada" @change="onCuentaChange" />
-            <small v-if="hayBancoBloqueado" class="text-color-secondary">{{ SOLO_ADMIN_BANCO }}</small>
+            <small v-if="hayBancoBloqueado" class="text-color-secondary">{{ motivoBancoBloqueado(form.tipo) }}</small>
           </div>
           <div v-else class="field col-12 md:col-6">
             <label>Moneda</label>

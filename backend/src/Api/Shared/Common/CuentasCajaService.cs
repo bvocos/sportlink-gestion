@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Api.Features.Auth;
 using Api.Shared.Database;
 using Microsoft.EntityFrameworkCore;
 
@@ -35,7 +36,8 @@ public static class CuentasCajaService
 {
     public const string NombreEfectivoUsd = "Efectivo dólares";
     public const string NombreEfectivoArs = "Efectivo pesos";
-    public const string SoloAdministradorBanco = "Solo un administrador puede mover cajas de banco.";
+    public const string SoloAdministradorRetiroBanco = "Solo un administrador puede retirar dinero de cajas de banco.";
+    public const string SinPermisoIngresoBanco = "No tenés permiso para ingresar dinero en cajas de banco.";
     public const string CajaInexistente = "La caja elegida no existe en la sucursal activa.";
     public const string CajaInactiva = "La caja elegida está inactiva.";
     public const string SucursalSinCuentas = "Esta sucursal no trabaja con varias cajas.";
@@ -106,11 +108,20 @@ public static class CuentasCajaService
         .ToDictionary(x => x.Key, x => (x.Saldo, x.SaldoUsd));
 
     /// <summary>
-    /// Ingresar o retirar dinero a mano en una caja de banco es exclusivo del administrador (saldos iniciales y ajustes).
+    /// Movimiento manual (Ingresar / Retirar dinero). Efectivo: alcanza caja.crear (lo exige el endpoint).
+    /// Banco: ingresar requiere ser administrador o tener caja.ingresarBanco; retirar es solo del administrador.
+    /// Devuelve el motivo del rechazo (403) o null si está permitido.
     /// No aplica a transferencias entre cajas ni a cobros de ventas y cuotas.
     /// </summary>
-    public static bool PuedeMoverManualmente(ClaimsPrincipal user, CuentaCaja cuenta) =>
-        cuenta.Tipo != TipoCuentaCaja.Banco || user.IsInRole("Administrador");
+    public static string? MotivoBloqueoManual(ClaimsPrincipal user, CuentaCaja cuenta, TipoMovimiento tipo)
+    {
+        if (cuenta.Tipo != TipoCuentaCaja.Banco || user.IsInRole("Administrador")) return null;
+        if (tipo == TipoMovimiento.Retiro) return SoloAdministradorRetiroBanco;
+        return PermisosMatriz.DesdeClaims(user).Puede("caja", "ingresarBanco") ? null : SinPermisoIngresoBanco;
+    }
+
+    public static bool PuedeMoverManualmente(ClaimsPrincipal user, CuentaCaja cuenta, TipoMovimiento tipo) =>
+        MotivoBloqueoManual(user, cuenta, tipo) is null;
 
     /// <summary>
     /// USD→USD: ambas patas el importe. USD→ARS: USD = importe, destino = importe × cotización.

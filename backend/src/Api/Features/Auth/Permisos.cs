@@ -171,7 +171,7 @@ public sealed record PerfilPermisos(string Clave, string Nombre, string Descripc
 
 /// <summary>
 /// Catálogo de permisos asignables por usuario: única fuente de verdad del backend y de la pantalla de Usuarios.
-/// Usuarios, Sucursales, Auditoría, el ABM de cajas y los movimientos manuales en cajas Banco no están acá:
+/// Usuarios, Sucursales, Auditoría, el ABM de cajas y los retiros manuales de cajas Banco no están acá:
 /// son solo del rol Administrador.
 /// </summary>
 public static class Permissions
@@ -260,7 +260,11 @@ public static class Permissions
         new("caja", "Caja", "Saldos y movimientos de caja.", "Finanzas", 110, null,
         [
             Ver("Ver los saldos y los movimientos de caja."),
-            Accion("caja", "crear", "Ingresos y retiros manuales", "Registrar ingresos y retiros manuales (en cajas Banco solo el administrador)."),
+            Accion("caja", "crear", "Ingresos y retiros manuales",
+                "Registrar ingresos y retiros manuales en cajas de efectivo. En cajas Banco hace falta el permiso de abajo para ingresar, y los retiros son solo del administrador."),
+            Accion("caja", "ingresarBanco", "Ingresar dinero en cajas Banco",
+                "Registrar ingresos manuales en las cajas Banco (los retiros siguen siendo solo del administrador).",
+                heredaDe: "caja.crear", flag: FlagCuentasCaja, requiere: ["caja.crear"]),
             Accion("caja", "editar", "Editar observaciones de movimientos", "Corregir la observación de un movimiento."),
             Accion("caja", "transferir", "Transferir entre cajas", "Mover dinero entre las cajas de la sucursal.", heredaDe: "caja.crear", flag: FlagCuentasCaja)
         ]),
@@ -335,7 +339,7 @@ public static class Permissions
         new("administrativo", "Administrativo", "Lo del vendedor más cobranzas, caja, gastos, ingresos de stock, importaciones y pedidos. Sin eliminar.",
             ConDependencias(Vendedor.Concat([
                 "ventas.cancelar", "cuotas.editar", "cuotas.registrarPago", "cuotas.anularPago", "cuotas.verMontos",
-                "caja.ver", "caja.crear", "caja.editar", "caja.transferir", "gastos.ver", "gastos.crear", "gastos.editar",
+                "caja.ver", "caja.crear", "caja.ingresarBanco", "caja.editar", "caja.transferir", "gastos.ver", "gastos.crear", "gastos.editar",
                 "stock.crear", "importaciones.ver", "importaciones.crear", "pedidos.ver", "pedidos.crear", "pedidos.editar", "pedidos.recibir",
                 "administracion.ver"]))),
         new("sinAccesos", "Sin accesos", "Quita todos los permisos.", [])
