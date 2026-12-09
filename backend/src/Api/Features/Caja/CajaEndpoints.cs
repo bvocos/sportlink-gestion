@@ -110,8 +110,8 @@ public static class CajaEndpoints
         if (resuelta.Error is not null)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["cuentaCajaId"] = [resuelta.Error] });
         var cuenta = resuelta.Cuenta!;
-        if (!CuentasCajaService.PuedeMoverManualmente(currentUser, cuenta))
-            return Results.Json(new { message = CuentasCajaService.SoloAdministradorBanco }, statusCode: StatusCodes.Status403Forbidden);
+        if (CuentasCajaService.MotivoBloqueoManual(currentUser, cuenta, request.Tipo) is { } bloqueo)
+            return Results.Json(new { message = bloqueo }, statusCode: StatusCodes.Status403Forbidden);
         var moneda = cuenta.Moneda;
         var currencyError = MonedaCajaService.Validate(moneda, request.Cotizacion);
         if (currencyError is not null)
