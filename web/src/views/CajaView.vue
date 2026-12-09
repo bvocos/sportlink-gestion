@@ -47,19 +47,17 @@ const currencyOptions = [{ label: "Dólares", value: "USD" }, { label: "Pesos", 
 // Con varias cajas: la caja elegida define la moneda; sin ellas, sigue el selector de moneda de siempre.
 const cuentas = computed<CuentaCaja[]>(() => data.value.cuentas ?? []);
 const cuentasActivas = computed(() => cuentas.value.filter(x => x.activa !== false));
-const puedeIngresarBanco = computed(() => auth.can("caja", "ingresarBanco"));
-const puedeMover = (cuenta: CuentaCaja | null, tipo: TipoMovimientoManual) =>
-  puedeMoverCaja(cuenta, esAdmin.value, tipo, puedeIngresarBanco.value);
-const opcionesMovimiento = computed(() => opcionesMovimientoManual(cuentas.value, esAdmin.value, form.value.tipo, puedeIngresarBanco.value));
+const puedeMoverBanco = computed(() => auth.can("caja", "moverBanco"));
+const puedeMover = (cuenta: CuentaCaja | null) => puedeMoverCaja(cuenta, esAdmin.value, puedeMoverBanco.value);
+const opcionesMovimiento = computed(() => opcionesMovimientoManual(cuentas.value, esAdmin.value, puedeMoverBanco.value));
 const opcionesOrigen = computed(() => opcionesTransferencia(cuentas.value));
 const opcionesFiltro = computed(() => [{ id: TODAS, etiqueta: "Todas las cajas" },
   ...cuentas.value.map(x => ({ id: x.id, etiqueta: etiquetaCaja(x) }))]);
 const cuentaForm = computed(() => cuentas.value.find(x => x.id === form.value.cuentaCajaId) ?? null);
 const monedaForm = computed<MonedaCaja>(() => usaCuentasCaja.value ? cuentaForm.value?.moneda ?? "USD" : form.value.moneda);
 const equivalentUsd = computed(() => montoEnUsd(form.value.monto, monedaForm.value, form.value.cotizacion));
-const hayBanco = computed(() => !esAdmin.value && cuentasActivas.value.some(x => x.tipo === "Banco"));
-// En el diálogo: hay cajas de banco que no puede usar en este tipo de movimiento (al ingresar con permiso, ninguna).
-const hayBancoBloqueado = computed(() => hayBanco.value && !puedeMover({ tipo: "Banco" } as CuentaCaja, form.value.tipo));
+// Hay cajas de banco que el usuario no puede mover a mano (sin caja.moverBanco ni rol administrador).
+const hayBancoBloqueado = computed(() => !esAdmin.value && !puedeMoverBanco.value && cuentasActivas.value.some(x => x.tipo === "Banco"));
 
 // Con varias cajas conviven dólares y pesos: el código de moneda evita confundir dos "$".
 function formatSaldo(valor: number, moneda: MonedaCaja) {
@@ -79,7 +77,7 @@ async function load() {
 }
 
 function openForm(tipo: "Ingreso" | "Retiro") {
-  const disponibles = cuentasActivas.value.filter(x => puedeMover(x, tipo));
+  const disponibles = cuentasActivas.value.filter(x => puedeMover(x));
   form.value = { tipo, monto: 0, concepto: "", moneda: "USD", cotizacion: null, cuentaCajaId: usaCuentasCaja.value ? cajaPorDefecto(disponibles) : null };
   error.value = "";
   show.value = true;
@@ -92,7 +90,7 @@ function onCuentaChange() {
 
 async function save() {
   if (usaCuentasCaja.value && !cuentaForm.value) { error.value = "Elegí la caja."; return; }
-  if (usaCuentasCaja.value && !puedeMover(cuentaForm.value, form.value.tipo)) { error.value = motivoBancoBloqueado(form.value.tipo); return; }
+  if (usaCuentasCaja.value && !puedeMover(cuentaForm.value)) { error.value = motivoBancoBloqueado(form.value.tipo); return; }
   const currencyError = validarCotizacion(monedaForm.value, form.value.cotizacion);
   if (currencyError) { error.value = currencyError; return; }
   if (saving.value) return;
@@ -268,13 +266,8 @@ onMounted(async () => {
         <article class="card metric"><small>Pesos en caja</small><strong>{{ moneyArs.format(data.saldoArs ?? 0) }}</strong></article>
       </div>
 
-      <Message v-if="usaCuentasCaja && hayBanco" severity="info" class="mb-2" :closable="false">
-        <template v-if="puedeIngresarBanco">
-          Podés ingresar dinero en las cajas de banco; retirarlo a mano es solo del administrador.
-        </template>
-        <template v-else>
-          Para ingresar dinero a mano en las cajas de banco hace falta el permiso correspondiente, y los retiros son solo del administrador.
-        </template>
+      <Message v-if="usaCuentasCaja && hayBancoBloqueado" severity="info" class="mb-2" :closable="false">
+        Para ingresar o retirar dinero a mano en las cajas de banco hace falta el permiso correspondiente.
         Cualquier usuario puede transferir entre cajas y los cobros de ventas y cuotas pueden ir al banco.
       </Message>
 

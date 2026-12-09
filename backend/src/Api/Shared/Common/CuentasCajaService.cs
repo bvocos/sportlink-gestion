@@ -36,7 +36,7 @@ public static class CuentasCajaService
 {
     public const string NombreEfectivoUsd = "Efectivo dólares";
     public const string NombreEfectivoArs = "Efectivo pesos";
-    public const string SoloAdministradorRetiroBanco = "Solo un administrador puede retirar dinero de cajas de banco.";
+    public const string SinPermisoRetiroBanco = "No tenés permiso para retirar dinero de cajas de banco.";
     public const string SinPermisoIngresoBanco = "No tenés permiso para ingresar dinero en cajas de banco.";
     public const string CajaInexistente = "La caja elegida no existe en la sucursal activa.";
     public const string CajaInactiva = "La caja elegida está inactiva.";
@@ -109,15 +109,15 @@ public static class CuentasCajaService
 
     /// <summary>
     /// Movimiento manual (Ingresar / Retirar dinero). Efectivo: alcanza caja.crear (lo exige el endpoint).
-    /// Banco: ingresar requiere ser administrador o tener caja.ingresarBanco; retirar es solo del administrador.
+    /// Banco: ingresar y retirar requieren ser administrador o tener caja.moverBanco.
     /// Devuelve el motivo del rechazo (403) o null si está permitido.
     /// No aplica a transferencias entre cajas ni a cobros de ventas y cuotas.
     /// </summary>
     public static string? MotivoBloqueoManual(ClaimsPrincipal user, CuentaCaja cuenta, TipoMovimiento tipo)
     {
         if (cuenta.Tipo != TipoCuentaCaja.Banco || user.IsInRole("Administrador")) return null;
-        if (tipo == TipoMovimiento.Retiro) return SoloAdministradorRetiroBanco;
-        return PermisosMatriz.DesdeClaims(user).Puede("caja", "ingresarBanco") ? null : SinPermisoIngresoBanco;
+        if (PermisosMatriz.DesdeClaims(user).Puede("caja", "moverBanco")) return null;
+        return tipo == TipoMovimiento.Retiro ? SinPermisoRetiroBanco : SinPermisoIngresoBanco;
     }
 
     public static bool PuedeMoverManualmente(ClaimsPrincipal user, CuentaCaja cuenta, TipoMovimiento tipo) =>

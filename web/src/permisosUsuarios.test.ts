@@ -87,28 +87,28 @@ describe('visibilidad por sucursal', () => {
   })
 })
 
-describe('caja.ingresarBanco', () => {
+describe('caja.moverBanco', () => {
   // Como lo manda el backend: requiere caja.crear y solo aplica con varias cajas.
   const conBanco: CatalogoPermisos = {
     grupos: ['Finanzas'],
     modulos: [{ clave: 'caja', etiqueta: 'Caja', descripcion: '', grupo: 'Finanzas', orden: 110, requiereFlagSucursal: null,
       acciones: [accion('caja', 'ver'), accion('caja', 'crear'),
-        accion('caja', 'ingresarBanco', { requiere: ['caja.ver', 'caja.crear'], heredaDe: 'caja.crear', requiereFlagSucursal: 'usaCuentasCaja' })] }],
+        accion('caja', 'moverBanco', { requiere: ['caja.ver', 'caja.crear'], heredaDe: 'caja.crear', requiereFlagSucursal: 'usaCuentasCaja' })] }],
     perfiles: [],
   }
 
   it('se ve solo en sucursales con varias cajas', () => {
-    expect(clavesVisibles(conBanco, BA)).not.toContain('caja.ingresarBanco')
-    expect(clavesVisibles(conBanco, { ...BA, usaCuentasCaja: true })).toContain('caja.ingresarBanco')
+    expect(clavesVisibles(conBanco, BA)).not.toContain('caja.moverBanco')
+    expect(clavesVisibles(conBanco, { ...BA, usaCuentasCaja: true })).toContain('caja.moverBanco')
   })
 
   it('activarlo activa caja.crear; quitar caja.crear lo quita', () => {
     const flags = { ...BA, usaCuentasCaja: true }
-    const on = cambiarAccion(conBanco, desdeGuardado(conBanco, {}).valores, 'caja.ingresarBanco', true, flags)
+    const on = cambiarAccion(conBanco, desdeGuardado(conBanco, {}).valores, 'caja.moverBanco', true, flags)
     expect(on.valores['caja.crear']).toBe(true)
     expect(on.valores['caja.ver']).toBe(true)
     const off = cambiarAccion(conBanco, on.valores, 'caja.crear', false, flags)
-    expect(off.valores['caja.ingresarBanco']).toBe(false)
+    expect(off.valores['caja.moverBanco']).toBe(false)
   })
 })
 

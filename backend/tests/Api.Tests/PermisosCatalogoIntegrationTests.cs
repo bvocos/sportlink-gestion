@@ -81,22 +81,22 @@ public sealed class PermisosCatalogoIntegrationTests
         var administrativo = Permissions.Perfiles[2].Permisos;
         Assert.DoesNotContain(administrativo, x => x.EndsWith(".eliminar") || x == "stock.editar" || x.StartsWith("rentabilidad."));
         Assert.Contains("caja.transferir", administrativo); Assert.Contains("pedidos.recibir", administrativo);
-        // caja.ingresarBanco: en los perfiles que tienen caja.crear, y en ningún otro.
-        Assert.All(Permissions.Perfiles, p => Assert.Equal(p.Permisos.Contains("caja.crear"), p.Permisos.Contains("caja.ingresarBanco")));
-        Assert.Contains("caja.ingresarBanco", administrativo);
+        // caja.moverBanco: en los perfiles que tienen caja.crear, y en ningún otro.
+        Assert.All(Permissions.Perfiles, p => Assert.Equal(p.Permisos.Contains("caja.crear"), p.Permisos.Contains("caja.moverBanco")));
+        Assert.Contains("caja.moverBanco", administrativo);
     }
 
     [Fact]
-    public void CajaIngresarBanco_RequiereCajaCrear_HeredaDeCajaCrear_ConFlag_NoSensible()
+    public void CajaMoverBanco_RequiereCajaCrear_HeredaDeCajaCrear_ConFlag_Sensible()
     {
-        var accion = Permissions.Buscar("caja.ingresarBanco");
+        var accion = Permissions.Buscar("caja.moverBanco");
         Assert.NotNull(accion);
-        Assert.Equal("Ingresar dinero en cajas Banco", accion.Etiqueta);
+        Assert.Equal("Ingresar y retirar dinero en cajas Banco", accion.Etiqueta);
         Assert.Contains("caja.crear", accion.Requiere); Assert.Contains("caja.ver", accion.Requiere);
         Assert.Equal("caja.crear", accion.HeredaDe);
         Assert.Equal(Permissions.FlagCuentasCaja, accion.RequiereFlagSucursal);
-        Assert.False(accion.Sensible);
-        Assert.Equal(["caja.ingresarBanco", "caja.ver", "caja.crear"], Permissions.ConDependencias(["caja.ingresarBanco"]));
+        Assert.True(accion.Sensible); // incluye retiros
+        Assert.Equal(["caja.moverBanco", "caja.ver", "caja.crear"], Permissions.ConDependencias(["caja.moverBanco"]));
     }
 
     // ── Endpoints re-asignados ─────────────────────────────────────────────────
@@ -192,7 +192,7 @@ public sealed class PermisosCatalogoIntegrationTests
         Assert.True((bool)o["pedidos"]!["eliminar"]!);
         Assert.False((bool)o["pedidos"]!["recibir"]!); // ya existía: no se sobrescribe
         Assert.True((bool)o["caja"]!["transferir"]!); Assert.True((bool)o["administracion"]!["eliminar"]!);
-        Assert.True((bool)o["caja"]!["ingresarBanco"]!);
+        Assert.True((bool)o["caja"]!["moverBanco"]!);
         Assert.True((bool)o["stock"]!["eliminar"]!); Assert.True((bool)o["extra"]!["cosa"]!); // claves desconocidas se conservan
         Assert.False((bool)o["ventas.verMontos"]!);
         Assert.DoesNotContain(copiadas, x => x.StartsWith("pedidos.recibir"));
@@ -206,20 +206,20 @@ public sealed class PermisosCatalogoIntegrationTests
         var o = JsonNode.Parse(PermisosCatalogMigration.Migrar("""{"ventas":{"ver":true,"editar":false}}""", out _)!)!.AsObject();
         Assert.False((bool)o["ventas"]!["entregar"]!); Assert.False((bool)o["ventas"]!["cancelar"]!);
         Assert.False((bool)o["pedidos"]!["ver"]!); Assert.False((bool)o["caja"]!["transferir"]!);
-        Assert.False((bool)o["caja"]!["ingresarBanco"]!);
+        Assert.False((bool)o["caja"]!["moverBanco"]!);
         Assert.Null(o["ventas.verMontos"]); // verMontos no se hereda de nada
     }
 
     [Fact]
-    public void Migrar_IngresarBanco_SeHeredaDeCajaCrear_SinPisarLoExistente()
+    public void Migrar_MoverBanco_SeHeredaDeCajaCrear_SinPisarLoExistente()
     {
-        static bool? IngresarBanco(string json) =>
-            (bool?)JsonNode.Parse(PermisosCatalogMigration.Migrar(json, out _) ?? json)!["caja"]?["ingresarBanco"];
-        Assert.True(IngresarBanco("""{"caja":{"ver":true,"crear":true}}"""));
-        Assert.False(IngresarBanco("""{"caja":{"ver":true,"crear":false}}"""));
-        Assert.False(IngresarBanco("""{"caja":{"ver":true}}"""));
+        static bool? MoverBanco(string json) =>
+            (bool?)JsonNode.Parse(PermisosCatalogMigration.Migrar(json, out _) ?? json)!["caja"]?["moverBanco"];
+        Assert.True(MoverBanco("""{"caja":{"ver":true,"crear":true}}"""));
+        Assert.False(MoverBanco("""{"caja":{"ver":true,"crear":false}}"""));
+        Assert.False(MoverBanco("""{"caja":{"ver":true}}"""));
         // Ya existía (aunque contradiga a caja.crear): no se pisa.
-        Assert.False(IngresarBanco("""{"caja":{"ver":true,"crear":true,"ingresarBanco":false}}"""));
+        Assert.False(MoverBanco("""{"caja":{"ver":true,"crear":true,"moverBanco":false}}"""));
         // Idempotente: la segunda pasada no cambia nada.
         var primera = PermisosCatalogMigration.Migrar("""{"caja":{"ver":true,"crear":true}}""", out _);
         Assert.Null(PermisosCatalogMigration.Migrar(primera, out _));
@@ -235,7 +235,7 @@ public sealed class PermisosCatalogoIntegrationTests
         Assert.True((bool)o["stock"]!["eliminar"]!); // del catálogo histórico
         Assert.True((bool)o["importaciones"]!["eliminar"]!); Assert.True((bool)o["pedidos"]!["recibir"]!);
         Assert.False((bool)o["pedidos"]!["editar"]!);
-        Assert.True((bool)o["caja"]!["transferir"]!); Assert.True((bool)o["caja"]!["ingresarBanco"]!);
+        Assert.True((bool)o["caja"]!["transferir"]!); Assert.True((bool)o["caja"]!["moverBanco"]!);
         Assert.Null(o["inexistente"]);
         // Los módulos que no estaban quedan explícitamente en false (no aparecen como "nuevos" en la pantalla).
         Assert.False((bool)o["gastos"]!["ver"]!); Assert.False((bool)o["cuotas.verMontos"]!);
@@ -265,9 +265,9 @@ public sealed class PermisosCatalogoIntegrationTests
             Assert.Equal(admin.PermisosJson, usuarios["admin"].PermisosJson);
             var objeto = PermisosMatriz.DesdeJson(usuarios["objeto"].PermisosJson);
             Assert.True(objeto.Puede("pedidos", "ver")); Assert.False(objeto.Puede("pedidos", "crear")); Assert.True(objeto.Puede("caja", "transferir"));
-            // caja.ingresarBanco: activo para quien tenía caja.crear, inactivo para quien no.
-            Assert.True(objeto.Puede("caja", "ingresarBanco"));
-            Assert.False(PermisosMatriz.DesdeJson(usuarios["sinCrear"].PermisosJson).Puede("caja", "ingresarBanco"));
+            // caja.moverBanco: activo para quien tenía caja.crear, inactivo para quien no.
+            Assert.True(objeto.Puede("caja", "moverBanco"));
+            Assert.False(PermisosMatriz.DesdeJson(usuarios["sinCrear"].PermisosJson).Puede("caja", "moverBanco"));
             Assert.Equal(usuarios["completo"].PermisosJson, JsonSerializer.Serialize(PermisosMatriz.Todos()));
             Assert.StartsWith("{", usuarios["legacy"].PermisosJson);
             Assert.True(PermisosMatriz.DesdeJson(usuarios["legacy"].PermisosJson).Puede("importaciones", "eliminar"));
@@ -362,11 +362,11 @@ public sealed class PermisosCatalogoIntegrationTests
             var transferir = modulos["caja"].GetProperty("acciones").EnumerateArray().Single(x => x.GetProperty("clave").GetString() == "transferir");
             Assert.Equal("usaCuentasCaja", transferir.GetProperty("requiereFlagSucursal").GetString());
             Assert.Equal("caja.crear", transferir.GetProperty("heredaDe").GetString());
-            var ingresarBanco = modulos["caja"].GetProperty("acciones").EnumerateArray().Single(x => x.GetProperty("clave").GetString() == "ingresarBanco");
-            Assert.Equal("usaCuentasCaja", ingresarBanco.GetProperty("requiereFlagSucursal").GetString());
-            Assert.Equal("caja.crear", ingresarBanco.GetProperty("heredaDe").GetString());
-            Assert.Contains("caja.crear", ingresarBanco.GetProperty("requiere").EnumerateArray().Select(x => x.GetString()));
-            Assert.False(ingresarBanco.GetProperty("sensible").GetBoolean());
+            var moverBanco = modulos["caja"].GetProperty("acciones").EnumerateArray().Single(x => x.GetProperty("clave").GetString() == "moverBanco");
+            Assert.Equal("usaCuentasCaja", moverBanco.GetProperty("requiereFlagSucursal").GetString());
+            Assert.Equal("caja.crear", moverBanco.GetProperty("heredaDe").GetString());
+            Assert.Contains("caja.crear", moverBanco.GetProperty("requiere").EnumerateArray().Select(x => x.GetString()));
+            Assert.True(moverBanco.GetProperty("sensible").GetBoolean());
             var montos = modulos["ventas"].GetProperty("acciones").EnumerateArray().Single(x => x.GetProperty("clave").GetString() == "verMontos");
             Assert.True(montos.GetProperty("sensible").GetBoolean());
             var perfiles = catalogo.GetProperty("perfiles").EnumerateArray().ToList();
