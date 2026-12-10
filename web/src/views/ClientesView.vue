@@ -4,7 +4,6 @@ import AppButton from '@/shared/components/AppButton.vue'
 import { auth } from '@/auth'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
-import Dialog from 'primevue/dialog'
 import AppDatePicker from '@/shared/components/AppDatePicker.vue'
 import InputText from 'primevue/inputtext'
 import Message from 'primevue/message'
@@ -50,7 +49,15 @@ const soloDeudores = ref(route.query.deuda === '1')
 const deudas = ref<Record<string, any>>({})
 const cuentaVisible = ref(false)
 const cuenta = ref<any | null>(null)
+const cuentaCliente = ref<any | null>(null)
 const cuentaError = ref('')
+const cuentaLoading = ref(false)
+const cuentaNombre = computed(() => cuenta.value?.cliente?.nombre || cuentaCliente.value?.nombreCompleto || '')
+const cuentaSinRegistros = computed(() => {
+  const data = cuenta.value
+  if (!data) return true
+  return !(data.ventasConSaldo?.length || data.cuotasPendientes?.length || data.movimientos?.length)
+})
 
 const blank = () => ({
   nombre: '', apellido: '', telefono: '', correo: '', localidad: '', provincia: '',
@@ -85,14 +92,39 @@ async function loadDeudas() {
   } catch { deudas.value = {} }
 }
 async function openAccount(client: any) {
-  cuentaVisible.value = true; cuenta.value = null; cuentaError.value = ''
+  cuentaVisible.value = true
+  cuentaCliente.value = client
+  cuenta.value = null
+  cuentaError.value = ''
+  cuentaLoading.value = true
   try { cuenta.value = (await http.get(`/clientes/${client.id}/cuenta-corriente`)).data }
   catch (e) { cuentaError.value = apiErrorMessage(e, 'No se pudo cargar la cuenta corriente.') }
+  finally { cuentaLoading.value = false }
 }
+
+function closeAccount() {
+  cuentaVisible.value = false
+  cuenta.value = null
+  cuentaCliente.value = null
+  cuentaError.value = ''
+}
+
 async function downloadAccount(ext: 'csv' | 'pdf') {
-  if (!cuenta.value) return
-  const response = await http.get(`/clientes/${cuenta.value.cliente.id}/cuenta-corriente.${ext}`, { responseType: 'blob' })
-  const url = URL.createObjectURL(response.data); const a = document.createElement('a'); a.href = url; a.download = `Estado-cuenta.${ext}`; a.click(); URL.revokeObjectURL(url)
+  if (!cuenta.value || cuentaSinRegistros.value) {
+    notify('No hay registros para exportar.')
+    return
+  }
+  try {
+    const response = await http.get(`/clientes/${cuenta.value.cliente.id}/cuenta-corriente.${ext}`, { responseType: 'blob' })
+    const url = URL.createObjectURL(response.data)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `Estado-cuenta.${ext}`
+    a.click()
+    URL.revokeObjectURL(url)
+  } catch (e: any) {
+    notify(apiErrorMessage(e, 'No se pudo exportar la cuenta corriente.'))
+  }
 }
 
 function onPage(event: DataTablePageEvent) {
@@ -265,12 +297,22 @@ useDebouncedSearch(buscar, () => load(true))
   <section class="page compact-page">
     <div class="page-toolbar flex justify-content-between align-items-center flex-wrap gap-2">
       <p class="page-desc text-color-secondary m-0">
-        {{ showForm
-          ? (editingId ? 'Editar cliente' : 'Nuevo cliente')
-          : 'Personas y organizaciones con las que trabajás.' }}
+        {{ cuentaVisible
+          ? `Cuenta corriente${cuentaNombre ? ` — ${cuentaNombre}` : ''}`
+          : showForm
+            ? (editingId ? 'Editar cliente' : 'Nuevo cliente')
+            : 'Personas y organizaciones con las que trabajás.' }}
       </p>
       <AppButton
-        v-if="!showForm"
+        v-if="cuentaVisible"
+        label="Volver al listado"
+        icon="pi pi-arrow-left"
+        severity="secondary"
+        size="small"
+        @click="closeAccount"
+      />
+      <AppButton
+        v-else-if="!showForm"
         label="Nuevo cliente"
         icon="pi pi-plus"
         size="small"
@@ -279,7 +321,7 @@ useDebouncedSearch(buscar, () => load(true))
       />
     </div>
 
-    <Panel v-if="!showForm" class="filter-panel">
+    <Panel v-if="!showForm && !cuentaVisible" class="filter-panel">
       <div class="grid formgrid p-fluid filter-form">
         <div class="field col-12 md:col-10">
           <label for="buscar">Buscar cliente</label>
@@ -295,12 +337,12 @@ useDebouncedSearch(buscar, () => load(true))
       </div>
     </Panel>
 
-    <Message v-if="loadError" severity="error" class="mb-3" :closable="false">
+    <Message v-if="loadError && !cuentaVisible" severity="error" class="mb-3" :closable="false">
       {{ loadError }}
       <AppButton label="Reintentar" size="small" severity="secondary" class="ml-2" @click="load()" />
     </Message>
 
-    <template v-else-if="!showForm">
+    <template v-else-if="!showForm && !cuentaVisible">
       <div class="table-panel">
         <p class="page-desc text-color-secondary m-0 mb-2 px-1">
           {{ pluralize(total, 'cliente registrado', 'clientes registrados') }}
@@ -383,7 +425,7 @@ useDebouncedSearch(buscar, () => load(true))
       </div>
     </template>
 
-    <article v-else class="card inline-form-panel inline-form-panel-wide">
+    <article v-else-if="showForm" class="card inline-form-panel inline-form-panel-wide">
       <form @submit.prevent="save">
         <Message v-if="error" severity="error" class="inline-form-error" :closable="false">{{ error }}</Message>
         <Message v-if="geoNotice" severity="info" class="mb-3" :closable="false">{{ geoNotice }}</Message>
@@ -501,20 +543,69 @@ useDebouncedSearch(buscar, () => load(true))
       </form>
     </article>
 
-    <Dialog v-model:visible="cuentaVisible" modal :header="`Cuenta corriente${cuenta?.cliente?.nombre ? ` — ${cuenta.cliente.nombre}` : ''}`" :style="{ width: 'min(1050px, 96vw)' }">
+    <section v-else-if="cuentaVisible" class="flex flex-column gap-3">
       <Message v-if="cuentaError" severity="error" :closable="false">{{ cuentaError }}</Message>
-      <div v-else-if="cuenta" class="flex flex-column gap-3">
+      <div v-else-if="cuentaLoading || !cuenta" class="text-center py-6">
+        <i class="pi pi-spin pi-spinner" style="font-size: 2rem" />
+        <p class="mt-2 text-color-secondary">Cargando cuenta corriente…</p>
+      </div>
+      <template v-else>
         <div class="summary-metrics">
           <article class="card metric"><small>Deuda total</small><strong>{{ money(cuenta.resumen.deudaTotalUsd) }}</strong><em v-if="cuenta.resumen.deudaTotalArs">≈ ARS {{ Number(cuenta.resumen.deudaTotalArs).toLocaleString('es-AR') }}</em></article>
           <article class="card metric"><small>Saldo de ventas</small><strong>{{ money(cuenta.resumen.saldoVentasUsd) }}</strong></article>
           <article class="card metric"><small>Cuotas pendientes</small><strong>{{ money(cuenta.resumen.cuotasPendientesUsd) }}</strong></article>
           <article class="card metric"><small>Vencido</small><strong class="text-orange-600">{{ money(cuenta.resumen.cuotasVencidasUsd) }}</strong></article>
         </div>
-        <div class="flex justify-content-end gap-2"><AppButton label="CSV" icon="pi pi-download" severity="secondary" @click="downloadAccount('csv')" /><AppButton label="Estado de cuenta PDF" icon="pi pi-file-pdf" @click="downloadAccount('pdf')" /></div>
-        <section><h4>Ventas con saldo</h4><div class="table-panel"><DataTable :value="cuenta.ventasConSaldo" striped-rows><Column field="fechaVenta" header="Fecha" /><Column field="producto" header="Producto" /><Column header="Total"><template #body="{ data }">{{ money(data.total) }}</template></Column><Column header="Cobrado"><template #body="{ data }">{{ money(data.cobrado) }}</template></Column><Column header="Saldo"><template #body="{ data }"><b>{{ money(data.saldo) }}</b></template></Column></DataTable></div></section>
-        <section><h4>Cuotas pendientes</h4><div class="table-panel"><DataTable :value="cuenta.cuotasPendientes" striped-rows><Column field="numero" header="Cuota" /><Column field="fechaVencimiento" header="Vencimiento" /><Column header="Pendiente"><template #body="{ data }"><b>{{ money(data.pendiente) }}</b></template></Column><Column field="estado" header="Estado" /></DataTable></div></section>
-        <section><h4>Movimientos recientes</h4><div class="table-panel"><DataTable :value="cuenta.movimientos" striped-rows><Column field="fecha" header="Fecha" /><Column field="concepto" header="Concepto" /><Column header="Importe USD"><template #body="{ data }">{{ money(data.importeUsd) }}</template></Column></DataTable></div></section>
-      </div>
-    </Dialog>
+        <div class="flex justify-content-end align-items-center gap-2">
+          <span v-if="cuentaSinRegistros" class="text-color-secondary">No hay registros para exportar.</span>
+          <template v-else>
+            <AppButton label="CSV" icon="pi pi-download" severity="secondary" @click="downloadAccount('csv')" />
+            <AppButton label="Estado de cuenta PDF" icon="pi pi-file-pdf" @click="downloadAccount('pdf')" />
+          </template>
+        </div>
+        <section>
+          <h4>Ventas con saldo</h4>
+          <div class="table-panel">
+            <DataTable :value="cuenta.ventasConSaldo ?? []" striped-rows>
+              <template #empty>
+                <div class="text-center py-4 text-color-secondary">No hay registros.</div>
+              </template>
+              <Column field="fechaVenta" header="Fecha" />
+              <Column field="producto" header="Producto" />
+              <Column header="Total"><template #body="{ data }">{{ money(data.total) }}</template></Column>
+              <Column header="Cobrado"><template #body="{ data }">{{ money(data.cobrado) }}</template></Column>
+              <Column header="Saldo"><template #body="{ data }"><b>{{ money(data.saldo) }}</b></template></Column>
+            </DataTable>
+          </div>
+        </section>
+        <section>
+          <h4>Cuotas pendientes</h4>
+          <div class="table-panel">
+            <DataTable :value="cuenta.cuotasPendientes ?? []" striped-rows>
+              <template #empty>
+                <div class="text-center py-4 text-color-secondary">No hay registros.</div>
+              </template>
+              <Column field="numero" header="Cuota" />
+              <Column field="fechaVencimiento" header="Vencimiento" />
+              <Column header="Pendiente"><template #body="{ data }"><b>{{ money(data.pendiente) }}</b></template></Column>
+              <Column field="estado" header="Estado" />
+            </DataTable>
+          </div>
+        </section>
+        <section>
+          <h4>Movimientos recientes</h4>
+          <div class="table-panel">
+            <DataTable :value="cuenta.movimientos ?? []" striped-rows>
+              <template #empty>
+                <div class="text-center py-4 text-color-secondary">No hay registros.</div>
+              </template>
+              <Column field="fecha" header="Fecha" />
+              <Column field="concepto" header="Concepto" />
+              <Column header="Importe USD"><template #body="{ data }">{{ money(data.importeUsd) }}</template></Column>
+            </DataTable>
+          </div>
+        </section>
+      </template>
+    </section>
   </section>
 </template>
