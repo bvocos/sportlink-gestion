@@ -4,6 +4,7 @@ using System.Text.Json;
 using Api.Features.Auth;
 using Api.Features.Remitos;
 using Api.Features.Ventas;
+using Api.Shared.Common;
 using Api.Shared.Database;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -241,8 +242,8 @@ public sealed class RemitoEndpointIntegrationTests
         var productB = NewProduct(depositB.Id, "Remito B"); productB.ControlPorLotes = false;
         db.AddRange(user, clientA, clientB, productA, productB);
         await db.SaveChangesAsync();
-        var importA = new Importacion { SucursalId = branchA.Id, Codigo = "IMP-REM-A", NumeroDespacho = "DESP-A", Fecha = DateOnly.FromDateTime(DateTime.Today) };
-        var importB = new Importacion { SucursalId = branchB.Id, Codigo = "IMP-REM-B", NumeroDespacho = "DESP-B", Fecha = DateOnly.FromDateTime(DateTime.Today) };
+        var importA = new Importacion { SucursalId = branchA.Id, Codigo = "IMP-REM-A", NumeroDespacho = "DESP-A", Fecha = FechaArgentina.Hoy() };
+        var importB = new Importacion { SucursalId = branchB.Id, Codigo = "IMP-REM-B", NumeroDespacho = "DESP-B", Fecha = FechaArgentina.Hoy() };
         db.AddRange(importA, importB);
         await db.SaveChangesAsync();
         var tax = await db.AlicuotasIva.FirstAsync();
@@ -269,7 +270,7 @@ public sealed class RemitoEndpointIntegrationTests
         return new Venta
         {
             SucursalId = branch, DepositoId = deposit, ClienteId = client, TipoCespedId = product.Id,
-            AlicuotaIvaId = tax, Color = "Verde", FechaVenta = DateOnly.FromDateTime(DateTime.Today),
+            AlicuotaIvaId = tax, Color = "Verde", FechaVenta = FechaArgentina.Hoy(),
             CantidadM2 = quantity, PrecioUnitario = 20, PrecioTotal = quantity * 20,
             CostoCompraUnitario = 10, CostoCompraTotal = quantity * 10, FormaPago = FormaPago.Contado,
             Estado = status, LineasJson = JsonSerializer.Serialize(new[] { line })

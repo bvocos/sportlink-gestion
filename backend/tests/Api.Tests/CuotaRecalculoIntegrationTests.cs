@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Api.Shared.Common;
 using Api.Shared.Database;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -81,7 +82,7 @@ public sealed class CuotaRecalculoIntegrationTests
 
     private static Task<HttpResponseMessage> Pay(HttpClient client, Guid cuotaId, decimal importe) =>
         client.PostAsJsonAsync($"/api/cuotas/{cuotaId}/pagos",
-            new { importe, medioPago = "Transferencia", fechaPago = DateOnly.FromDateTime(DateTime.Today) });
+            new { importe, medioPago = "Transferencia", fechaPago = FechaArgentina.Hoy() });
 
     private static async Task<Guid> CuotaId(BranchApiFactory factory, Guid venta, int numero)
     {

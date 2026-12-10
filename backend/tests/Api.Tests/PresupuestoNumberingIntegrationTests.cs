@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Api.Shared.Common;
 using Api.Shared.Database;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Npgsql;
@@ -98,8 +99,8 @@ public sealed class PresupuestoNumberingIntegrationTests
         var response = await client.PostAsJsonAsync("/api/presupuestos", new
         {
             clienteId = clientId,
-            fecha = DateOnly.FromDateTime(DateTime.Today),
-            validezHasta = DateOnly.FromDateTime(DateTime.Today.AddDays(1)),
+            fecha = FechaArgentina.Hoy(),
+            validezHasta = FechaArgentina.Hoy().AddDays(1),
             descuentoContadoPorcentaje = 0m,
             ivaContadoPorcentaje = 10.5m,
             ivaFinanciadoPorcentaje = 21m,
@@ -137,7 +138,7 @@ public sealed class PresupuestoNumberingIntegrationTests
     {
         SucursalId = branch, Nombre = "Cliente", Apellido = $"Presupuesto {suffix}",
         Telefono = "3515555555", Localidad = "Córdoba", Provincia = "Córdoba",
-        Tipo = TipoCliente.Particular, FechaPrimerContacto = DateOnly.FromDateTime(DateTime.Today)
+        Tipo = TipoCliente.Particular, FechaPrimerContacto = FechaArgentina.Hoy()
     };
 
     private static TipoCesped NewProduct(Guid deposit, string suffix) => new()

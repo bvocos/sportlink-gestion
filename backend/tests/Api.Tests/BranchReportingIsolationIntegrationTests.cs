@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Api.Features.Auth;
+using Api.Shared.Common;
 using Api.Shared.Database;
 using Microsoft.AspNetCore.Identity;
 using Npgsql;
@@ -210,7 +211,7 @@ public sealed class BranchReportingIsolationIntegrationTests
 
     private static object Expense(string description, decimal amount) => new
     {
-        fecha = DateOnly.FromDateTime(DateTime.Today), categoria = "Prueba", descripcion = description,
+        fecha = FechaArgentina.Hoy(), categoria = "Prueba", descripcion = description,
         importe = amount, observaciones = (string?)null
     };
 
@@ -280,7 +281,7 @@ public sealed class BranchReportingIsolationIntegrationTests
         decimal price, decimal cost, EstadoVenta status) => new()
     {
         SucursalId = branch, DepositoId = deposit, ClienteId = client, TipoCespedId = product,
-        AlicuotaIvaId = tax, FechaVenta = DateOnly.FromDateTime(DateTime.Today), CantidadM2 = 1,
+        AlicuotaIvaId = tax, FechaVenta = FechaArgentina.Hoy(), CantidadM2 = 1,
         PrecioUnitario = price, PrecioTotal = price, CostoCompraUnitario = cost, CostoCompraTotal = cost,
         GananciaBruta = price - cost, GananciaNeta = price - cost, Margen = (price - cost) / price,
         MontoEntrega = price, FormaPago = FormaPago.Contado, Estado = status
@@ -289,7 +290,7 @@ public sealed class BranchReportingIsolationIntegrationTests
     private static Cuota Installment(Guid branch, Guid deposit, Guid sale, Guid client, decimal amount) => new()
     {
         SucursalId = branch, DepositoId = deposit, VentaId = sale, ClienteId = client, Numero = 1,
-        FechaVencimiento = DateOnly.FromDateTime(DateTime.Today.AddDays(10)), ImportePactado = amount,
+        FechaVencimiento = FechaArgentina.Hoy().AddDays(10), ImportePactado = amount,
         ImportePagado = 0, Estado = EstadoCuota.Pendiente
     };
 
@@ -297,12 +298,12 @@ public sealed class BranchReportingIsolationIntegrationTests
         { SucursalId = branch, Tipo = type, Monto = amount, Concepto = concept, Usuario = "test", Fecha = DateTimeOffset.UtcNow };
 
     private static Gasto ExpenseEntity(Guid branch, string description, decimal amount) => new()
-        { SucursalId = branch, Fecha = DateOnly.FromDateTime(DateTime.Today), Categoria = "Prueba", Descripcion = description, Importe = amount };
+        { SucursalId = branch, Fecha = FechaArgentina.Hoy(), Categoria = "Prueba", Descripcion = description, Importe = amount };
 
     private static Presupuesto Budget(int number, Guid branch, Guid deposit, Guid client, TipoCesped product) => new()
     {
         Numero = number, SucursalId = branch, DepositoId = deposit, ClienteId = client,
-        Fecha = DateOnly.FromDateTime(DateTime.Today), ValidezHasta = DateOnly.FromDateTime(DateTime.Today.AddDays(1)),
+        Fecha = FechaArgentina.Hoy(), ValidezHasta = FechaArgentina.Hoy().AddDays(1),
         Lineas = [new PresupuestoLinea { TipoCespedId = product.Id, Producto = product.Nombre,
             CantidadM2 = 1, PrecioContadoM2 = 20, PrecioFinanciadoM2 = 22, TotalContado = 20, TotalFinanciado = 22 }]
     };

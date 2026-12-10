@@ -266,7 +266,7 @@ public sealed class SucursalTextosPresupuestoIntegrationTests
         Presupuesto Nuevo(Sucursal s, Cliente c) => new()
         {
             Numero = 1, SucursalId = s.Id, DepositoId = s.DepositoPropioId, ClienteId = c.Id,
-            Fecha = DateOnly.FromDateTime(DateTime.Today), ValidezHasta = DateOnly.FromDateTime(DateTime.Today.AddDays(1)),
+            Fecha = FechaArgentina.Hoy(), ValidezHasta = FechaArgentina.Hoy().AddDays(1),
             Lineas = [new PresupuestoLinea { Producto = "Césped", CantidadM2 = 10, PrecioContadoM2 = 20, PrecioFinanciadoM2 = 22, TotalContado = 200, TotalFinanciado = 220 }]
         };
         var sf = await db.Sucursales.SingleAsync(x => x.Id == Sf); var ba = await db.Sucursales.SingleAsync(x => x.Id == Ba);

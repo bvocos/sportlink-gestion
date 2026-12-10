@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Api.Shared.Common;
 using Api.Shared.Database;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,7 +32,7 @@ public sealed class SaleBalanceCollectionIntegrationTests
 
             var lowerDelivery = await adminA.PutAsJsonAsync($"/api/ventas/{seeded.FullSale}", new
             {
-                clienteId = seeded.ClientA, fechaVenta = DateOnly.FromDateTime(DateTime.Today),
+                clienteId = seeded.ClientA, fechaVenta = FechaArgentina.Hoy(),
                 tipoCespedId = seeded.ProductA, cantidadM2 = 10m, precioUnitario = 10m,
                 precioTotal = 100m, montoEntrega = 50m, formaPago = "Contado", cantidadCuotas = (int?)null,
                 estado = "Confirmada", fechaEntregaEstimada = (DateOnly?)null, observaciones = "Entrega corregida",
@@ -54,7 +55,7 @@ public sealed class SaleBalanceCollectionIntegrationTests
             }
             var observationOnly = await adminA.PutAsJsonAsync($"/api/ventas/{seeded.LegacySale}", new
             {
-                clienteId = seeded.ClientA, fechaVenta = DateOnly.FromDateTime(DateTime.Today),
+                clienteId = seeded.ClientA, fechaVenta = FechaArgentina.Hoy(),
                 tipoCespedId = seeded.ProductA, cantidadM2 = 10m, precioUnitario = 10m,
                 precioTotal = 100m, montoEntrega = 0m, formaPago = "Contado", cantidadCuotas = (int?)null,
                 estado = "Confirmada", fechaEntregaEstimada = (DateOnly?)null, observaciones = "Sólo observación",
@@ -67,7 +68,7 @@ public sealed class SaleBalanceCollectionIntegrationTests
 
             var first = await adminA.PostAsJsonAsync($"/api/ventas/{seeded.SaleA}/cobros", new
             {
-                importeUsd = 30m, fechaCobro = DateOnly.FromDateTime(DateTime.Today), monedaCobro = "USD",
+                importeUsd = 30m, fechaCobro = FechaArgentina.Hoy(), monedaCobro = "USD",
                 cotizacion = 1200m, medioPago = "Efectivo"
             });
             Assert.True(first.StatusCode == HttpStatusCode.Created,
@@ -77,7 +78,7 @@ public sealed class SaleBalanceCollectionIntegrationTests
 
             var ars = await adminA.PostAsJsonAsync($"/api/ventas/{seeded.SaleA}/cobros", new
             {
-                importeUsd = 10m, fechaCobro = DateOnly.FromDateTime(DateTime.Today), monedaCobro = "ARS",
+                importeUsd = 10m, fechaCobro = FechaArgentina.Hoy(), monedaCobro = "ARS",
                 cotizacion = 1250m, medioPago = "Transferencia"
             });
             Assert.Equal(HttpStatusCode.Created, ars.StatusCode);
@@ -90,7 +91,7 @@ public sealed class SaleBalanceCollectionIntegrationTests
                 .GetProperty("saldoUsd").GetDecimal());
 
             var tooLarge = await adminA.PostAsJsonAsync($"/api/ventas/{seeded.SaleA}/cobros", new
-                { importeUsd = 41m, fechaCobro = DateOnly.FromDateTime(DateTime.Today), monedaCobro = "USD", medioPago = "Efectivo" });
+                { importeUsd = 41m, fechaCobro = FechaArgentina.Hoy(), monedaCobro = "USD", medioPago = "Efectivo" });
             Assert.Equal(HttpStatusCode.Conflict, tooLarge.StatusCode);
 
             var chargeId = detail.GetProperty("cobros")[0].GetProperty("id").GetGuid();
@@ -106,7 +107,7 @@ public sealed class SaleBalanceCollectionIntegrationTests
 
             var parallel = Enumerable.Range(0, 8).Select(_ => adminA.PostAsJsonAsync(
                 $"/api/ventas/{seeded.SmallSale}/cobros", new
-                { importeUsd = 1m, fechaCobro = DateOnly.FromDateTime(DateTime.Today), monedaCobro = "USD", medioPago = "Efectivo" }));
+                { importeUsd = 1m, fechaCobro = FechaArgentina.Hoy(), monedaCobro = "USD", medioPago = "Efectivo" }));
             var responses = await Task.WhenAll(parallel);
             Assert.Equal(4, responses.Count(x => x.StatusCode == HttpStatusCode.Created));
             var small = await adminA.GetFromJsonAsync<JsonElement>($"/api/ventas/{seeded.SmallSale}/cobros");

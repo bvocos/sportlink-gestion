@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Api.Shared.Common;
 using Api.Shared.Database;
 using Api.Features.Auth;
 using Microsoft.AspNetCore.Hosting;
@@ -151,9 +152,9 @@ public sealed class VentaEndpointIntegrationTests
                 var product = new TipoCesped { DepositoId = depositId, Nombre = "Producto fiscal", PrecioVentaM2 = 10, PrecioContadoM2 = 10, PrecioFinanciadoM2 = 10, CostoM2 = 5 };
                 db.AddRange(customer, product); await db.SaveChangesAsync();
                 var tax = await db.AlicuotasIva.FirstAsync();
-                var sale = new Venta { SucursalId = branchId, DepositoId = depositId, ClienteId = customer.Id, TipoCespedId = product.Id, AlicuotaIvaId = tax.Id, FechaVenta = DateOnly.FromDateTime(DateTime.Today), CantidadM2 = 1, PrecioUnitario = 10, PrecioTotal = 10, CostoCompraUnitario = 5, CostoCompraTotal = 5, FormaPago = FormaPago.Cuotas, Estado = EstadoVenta.Confirmada };
+                var sale = new Venta { SucursalId = branchId, DepositoId = depositId, ClienteId = customer.Id, TipoCespedId = product.Id, AlicuotaIvaId = tax.Id, FechaVenta = FechaArgentina.Hoy(), CantidadM2 = 1, PrecioUnitario = 10, PrecioTotal = 10, CostoCompraUnitario = 5, CostoCompraTotal = 5, FormaPago = FormaPago.Cuotas, Estado = EstadoVenta.Confirmada };
                 db.Add(sale); await db.SaveChangesAsync();
-                var installment = new Cuota { SucursalId = branchId, DepositoId = depositId, VentaId = sale.Id, ClienteId = customer.Id, Numero = 1, FechaVencimiento = DateOnly.FromDateTime(DateTime.Today), FechaPago = DateOnly.FromDateTime(DateTime.Today), ImportePactado = 10, ImportePagado = 10, Estado = EstadoCuota.Pagada };
+                var installment = new Cuota { SucursalId = branchId, DepositoId = depositId, VentaId = sale.Id, ClienteId = customer.Id, Numero = 1, FechaVencimiento = FechaArgentina.Hoy(), FechaPago = FechaArgentina.Hoy(), ImportePactado = 10, ImportePagado = 10, Estado = EstadoCuota.Pagada };
                 db.Add(installment); await db.SaveChangesAsync();
                 db.Add(new MovimientoCaja { SucursalId = branchId, VentaId = sale.Id, CuotaId = installment.Id, Tipo = TipoMovimiento.Ingreso, Fecha = DateTimeOffset.UtcNow, Monto = 10, Concepto = "Pago", NumeroRecibo = 1 });
                 await db.SaveChangesAsync(); installmentId = installment.Id;
@@ -282,7 +283,7 @@ public sealed class VentaEndpointIntegrationTests
             var response = await client.PostAsJsonAsync("/api/ventas", new
             {
                 clienteId,
-                fechaVenta = DateOnly.FromDateTime(DateTime.Today),
+                fechaVenta = FechaArgentina.Hoy(),
                 tipoCespedId,
                 cantidadM2 = 10m,
                 precioUnitario = 20m,

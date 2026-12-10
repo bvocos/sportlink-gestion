@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Api.Features.Auth;
+using Api.Shared.Common;
 using Api.Shared.Database;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
@@ -90,8 +91,8 @@ public sealed class SucursalEndpointIsolationIntegrationTests
             await AssertNotFound(user.PostAsync($"/api/ventas/{data.SaleB}/confirmar", null));
             await AssertNotFound(user.PostAsync($"/api/ventas/{data.SaleB}/cancelar", null));
 
-            await AssertNotFound(user.PutAsJsonAsync($"/api/cuotas/{data.InstallmentB}/vencimiento", new { fechaVencimiento = DateOnly.FromDateTime(DateTime.Today.AddDays(30)) }));
-            await AssertNotFound(user.PostAsJsonAsync($"/api/cuotas/{data.InstallmentB}/pagos", new { importe = 10m, medioPago = "Transferencia", fechaPago = DateOnly.FromDateTime(DateTime.Today) }));
+            await AssertNotFound(user.PutAsJsonAsync($"/api/cuotas/{data.InstallmentB}/vencimiento", new { fechaVencimiento = FechaArgentina.Hoy().AddDays(30) }));
+            await AssertNotFound(user.PostAsJsonAsync($"/api/cuotas/{data.InstallmentB}/pagos", new { importe = 10m, medioPago = "Transferencia", fechaPago = FechaArgentina.Hoy() }));
             await AssertNotFound(user.PostAsync($"/api/cuotas/{data.InstallmentB}/anular-pago", null));
             await AssertNotFound(user.GetAsync($"/api/cuotas/{data.InstallmentB}/recibo"));
             await AssertNotFound(user.GetAsync($"/api/cuotas/{data.InstallmentB}/comprobante"));
@@ -128,7 +129,7 @@ public sealed class SucursalEndpointIsolationIntegrationTests
     private static async Task Pay(HttpClient client, Guid installmentId)
     {
         var response = await client.PostAsJsonAsync($"/api/cuotas/{installmentId}/pagos",
-            new { importe = 100m, medioPago = "Transferencia", fechaPago = DateOnly.FromDateTime(DateTime.Today) });
+            new { importe = 100m, medioPago = "Transferencia", fechaPago = FechaArgentina.Hoy() });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
@@ -138,9 +139,9 @@ public sealed class SucursalEndpointIsolationIntegrationTests
         return receipt.GetProperty("numeroRecibo").GetInt32();
     }
 
-    private static object ClientRequest() => new { nombre = "Otro", apellido = "Cliente", telefono = "3515555555", correo = (string?)null, localidad = "Córdoba", provincia = "Córdoba", localidadId = (string?)null, provinciaId = (string?)null, tipo = "Particular", fechaPrimerContacto = DateOnly.FromDateTime(DateTime.Today), observaciones = (string?)null };
-    private static object ExpenseRequest() => new { fecha = DateOnly.FromDateTime(DateTime.Today), categoria = "Prueba", descripcion = "No modificar", importe = 10m, observaciones = (string?)null };
-    private static object SaleRequest(SeededData d) => new { clienteId = d.ClientB, fechaVenta = DateOnly.FromDateTime(DateTime.Today), tipoCespedId = d.ProductB, cantidadM2 = 1m, precioUnitario = 20m, precioTotal = 20m, montoEntrega = 0m, formaPago = "Contado", cantidadCuotas = (int?)null, estado = "Confirmada", fechaEntregaEstimada = (DateOnly?)null, observaciones = "No modificar", costoCompraUnitario = 10m, costoEnvio = 0m, otrosCostos = 0m, alicuotaIvaId = d.TaxId, depositoId = d.DepositB, lineas = new[] { new { tipoCespedId = d.ProductB, color = (string?)null, cantidadM2 = 1m, precioCompraM2 = 10m, precioVentaM2 = 20m, total = 20m } } };
+    private static object ClientRequest() => new { nombre = "Otro", apellido = "Cliente", telefono = "3515555555", correo = (string?)null, localidad = "Córdoba", provincia = "Córdoba", localidadId = (string?)null, provinciaId = (string?)null, tipo = "Particular", fechaPrimerContacto = FechaArgentina.Hoy(), observaciones = (string?)null };
+    private static object ExpenseRequest() => new { fecha = FechaArgentina.Hoy(), categoria = "Prueba", descripcion = "No modificar", importe = 10m, observaciones = (string?)null };
+    private static object SaleRequest(SeededData d) => new { clienteId = d.ClientB, fechaVenta = FechaArgentina.Hoy(), tipoCespedId = d.ProductB, cantidadM2 = 1m, precioUnitario = 20m, precioTotal = 20m, montoEntrega = 0m, formaPago = "Contado", cantidadCuotas = (int?)null, estado = "Confirmada", fechaEntregaEstimada = (DateOnly?)null, observaciones = "No modificar", costoCompraUnitario = 10m, costoEnvio = 0m, otrosCostos = 0m, alicuotaIvaId = d.TaxId, depositoId = d.DepositB, lineas = new[] { new { tipoCespedId = d.ProductB, color = (string?)null, cantidadM2 = 1m, precioCompraM2 = 10m, precioVentaM2 = 20m, total = 20m } } };
 
     private static async Task<SeededData> Seed(IServiceProvider services)
     {
@@ -165,10 +166,10 @@ public sealed class SucursalEndpointIsolationIntegrationTests
         var saleA = NewSale(branchA.Id, branchA.DepositoPropioId, clientA.Id, productA.Id, tax.Id);
         var saleB = NewSale(branchB.Id, depositB.Id, clientB.Id, productB.Id, tax.Id);
         db.Ventas.AddRange(saleA, saleB); await db.SaveChangesAsync();
-        var installmentB = new Cuota { SucursalId = branchB.Id, DepositoId = depositB.Id, VentaId = saleB.Id, ClienteId = clientB.Id, Numero = 1, FechaVencimiento = DateOnly.FromDateTime(DateTime.Today), FechaPago = DateOnly.FromDateTime(DateTime.Today), ImportePactado = 100, ImportePagado = 100, MedioPago = "Transferencia", Estado = EstadoCuota.Pagada };
+        var installmentB = new Cuota { SucursalId = branchB.Id, DepositoId = depositB.Id, VentaId = saleB.Id, ClienteId = clientB.Id, Numero = 1, FechaVencimiento = FechaArgentina.Hoy(), FechaPago = FechaArgentina.Hoy(), ImportePactado = 100, ImportePagado = 100, MedioPago = "Transferencia", Estado = EstadoCuota.Pagada };
         var movementB = new MovimientoCaja { SucursalId = branchB.Id, VentaId = saleB.Id, CuotaId = installmentB.Id, Tipo = TipoMovimiento.Ingreso, Fecha = DateTimeOffset.UtcNow, Monto = 100, Concepto = "Pago", NumeroRecibo = 1 };
-        var budgetB = new Presupuesto { Numero = 1, SucursalId = branchB.Id, DepositoId = depositB.Id, ClienteId = clientB.Id, Fecha = DateOnly.FromDateTime(DateTime.Today), ValidezHasta = DateOnly.FromDateTime(DateTime.Today.AddDays(1)), Lineas = [new PresupuestoLinea { TipoCespedId = productB.Id, Producto = productB.Nombre, CantidadM2 = 1, PrecioContadoM2 = 20, PrecioFinanciadoM2 = 22, TotalContado = 20, TotalFinanciado = 22 }] };
-        var expenseB = new Gasto { SucursalId = branchB.Id, Fecha = DateOnly.FromDateTime(DateTime.Today), Categoria = "Prueba", Descripcion = "Gasto B", Importe = 10 };
+        var budgetB = new Presupuesto { Numero = 1, SucursalId = branchB.Id, DepositoId = depositB.Id, ClienteId = clientB.Id, Fecha = FechaArgentina.Hoy(), ValidezHasta = FechaArgentina.Hoy().AddDays(1), Lineas = [new PresupuestoLinea { TipoCespedId = productB.Id, Producto = productB.Nombre, CantidadM2 = 1, PrecioContadoM2 = 20, PrecioFinanciadoM2 = 22, TotalContado = 20, TotalFinanciado = 22 }] };
+        var expenseB = new Gasto { SucursalId = branchB.Id, Fecha = FechaArgentina.Hoy(), Categoria = "Prueba", Descripcion = "Gasto B", Importe = 10 };
         var lotB = new LoteStock { DepositoId = depositB.Id, TipoCespedId = productB.Id, FechaIngreso = DateTime.UtcNow, Usuario = "test", Rollos = [new Rollo { Posicion = 'A', CodigoBarra = $"B-{Guid.NewGuid():N}", CantidadM2 = 1 }, new Rollo { Posicion = 'B', CodigoBarra = $"B-{Guid.NewGuid():N}", CantidadM2 = 1 }, new Rollo { Posicion = 'C', CodigoBarra = $"B-{Guid.NewGuid():N}", CantidadM2 = 1 }] };
         db.AddRange(installmentB, movementB, budgetB, expenseB, lotB); await db.SaveChangesAsync();
         return new(branchB.Id, depositB.Id, saleA.Id, saleB.Id, installmentB.Id, movementB.Id, budgetB.Id, clientB.Id, expenseB.Id, productB.Id, tax.Id, lotB.Rollos[0].CodigoBarra);

@@ -239,7 +239,7 @@ public sealed class DepositoSinControlStockIntegrationTests
         var first = JsonSerializer.SerializeToElement(lines[0]);
         return new
         {
-            clienteId = s.Cliente, fechaVenta = DateOnly.FromDateTime(DateTime.Today),
+            clienteId = s.Cliente, fechaVenta = FechaArgentina.Hoy(),
             tipoCespedId = first.GetProperty("tipoCespedId").GetGuid(), color = first.GetProperty("color").GetString(),
             cantidadM2 = 1m, precioUnitario = 20m, precioTotal = 20m, montoEntrega = 0m, formaPago = "Contado",
             cantidadCuotas = (int?)null, estado = "Confirmada", fechaEntregaEstimada = (DateOnly?)null, observaciones,

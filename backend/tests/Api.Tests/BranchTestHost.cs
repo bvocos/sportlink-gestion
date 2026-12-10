@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Api.Shared.Common;
 using Api.Shared.Database;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -53,7 +54,7 @@ internal static class BranchTestHost
     {
         SucursalId = branch, Nombre = "Cliente", Apellido = suffix, Telefono = "3515555555",
         Localidad = "Córdoba", Provincia = "Córdoba", Tipo = TipoCliente.Particular,
-        FechaPrimerContacto = DateOnly.FromDateTime(DateTime.Today)
+        FechaPrimerContacto = FechaArgentina.Hoy()
     };
 
     public static TipoCesped NewProduct(Guid deposit, string suffix) => new()
@@ -66,7 +67,7 @@ internal static class BranchTestHost
     public static Venta NewSale(Guid branch, Guid deposit, Guid client, Guid product, Guid tax) => new()
     {
         SucursalId = branch, DepositoId = deposit, ClienteId = client, TipoCespedId = product,
-        AlicuotaIvaId = tax, FechaVenta = DateOnly.FromDateTime(DateTime.Today), CantidadM2 = 1,
+        AlicuotaIvaId = tax, FechaVenta = FechaArgentina.Hoy(), CantidadM2 = 1,
         PrecioUnitario = 20, PrecioTotal = 20, CostoCompraUnitario = 10, CostoCompraTotal = 10,
         FormaPago = FormaPago.Contado, Estado = EstadoVenta.Confirmada
     };
@@ -74,7 +75,7 @@ internal static class BranchTestHost
     public static Cuota NewInstallment(Guid branch, Guid deposit, Guid sale, Guid client, int number = 1) => new()
     {
         SucursalId = branch, DepositoId = deposit, VentaId = sale, ClienteId = client, Numero = number,
-        FechaVencimiento = DateOnly.FromDateTime(DateTime.Today), ImportePactado = 100,
+        FechaVencimiento = FechaArgentina.Hoy(), ImportePactado = 100,
         ImportePagado = 0, Estado = EstadoCuota.Pendiente
     };
 }
