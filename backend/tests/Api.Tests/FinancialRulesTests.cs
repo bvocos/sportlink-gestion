@@ -261,6 +261,41 @@ public sealed class FinancialRulesTests
         Assert.Equal(expectedPending,result.TotalPendiente);
     }
 
+    [Theory]
+    // Entrega 0 cobrada completa por saldo: nada pendiente.
+    [InlineData(1000, 0, 0, 1000, 1000, 0)]
+    // Entrega + cobros parciales de saldo.
+    [InlineData(1000, 300, 0, 8, 308, 692)]
+    // Entrega + cuotas + cobros de saldo.
+    [InlineData(1000, 100, 200, 300, 600, 400)]
+    // Redondeo a 2 decimales, igual que VentaSaldo.Calcular.
+    [InlineData(100, 33.333, 0, 33.333, 66.67, 33.33)]
+    // Cobros de más no dejan pendiente negativo.
+    [InlineData(1000, 500, 0, 600, 1100, 0)]
+    public void RentabilityBalance_IncludesSaleBalanceCollections(decimal total, decimal delivery,
+        decimal installmentPayments, decimal collections, decimal expectedCollected, decimal expectedPending)
+    {
+        var result = RentabilidadEndpoints.CalculateCollectionBalance(total, delivery, installmentPayments, collections);
+        Assert.Equal(expectedCollected, result.TotalCobrado);
+        Assert.Equal(expectedPending, result.TotalPendiente);
+        Assert.Equal(VentaSaldo.Calcular(total, delivery, installmentPayments + collections), result.TotalPendiente);
+    }
+
+    [Fact]
+    public void RentabilityBalance_AnnulledCollectionsDoNotCount()
+    {
+        var cobros = new[]
+        {
+            new CobroVenta { ImporteUsd = 400m },
+            new CobroVenta { ImporteUsd = 600m, Anulado = true }
+        };
+        var activos = cobros.Where(x => !x.Anulado).Sum(x => x.ImporteUsd);
+        var result = RentabilidadEndpoints.CalculateCollectionBalance(1000m, 0m, 0m, activos);
+        Assert.Equal(400m, result.TotalCobrado);
+        Assert.Equal(600m, result.TotalPendiente);
+        Assert.Equal(VentaSaldo.Calcular(1000m, 0m, cobros), result.TotalPendiente);
+    }
+
     [Fact]
     public void WithdrawalValidation_RejectsNegativeResult() =>
         Assert.NotNull(CajaEndpoints.ValidateWithdrawal(TipoMovimiento.Retiro, 101m, 100m));

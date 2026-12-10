@@ -16,11 +16,15 @@ public static class RentabilidadEndpoints
         decimal TotalPendiente, decimal SaldoPendienteCuotas, FormaPago FormaPago,
         string EstadoFinanciero);
 
+    /// <summary>
+    /// Cobrado = entrega + cuotas pagadas + cobros de saldo no anulados. Se redondea a 2 decimales igual que
+    /// VentaSaldo.Calcular, para que Rentabilidad y Ventas muestren el mismo pendiente.
+    /// </summary>
     internal static (decimal TotalCobrado, decimal TotalPendiente) CalculateCollectionBalance(
-        decimal precioTotal, decimal montoEntrega, decimal cuotasPagadas)
+        decimal precioTotal, decimal montoEntrega, decimal cuotasPagadas, decimal cobrosSaldo = 0m)
     {
-        var cobrado = montoEntrega + cuotasPagadas;
-        return (cobrado, Math.Max(precioTotal - cobrado, 0));
+        var cobrado = decimal.Round(montoEntrega + cuotasPagadas + cobrosSaldo, 2);
+        return (cobrado, Math.Max(0m, decimal.Round(precioTotal - cobrado, 2)));
     }
 
     public static void MapRentabilidadEndpoints(this IEndpointRouteBuilder app)
@@ -89,11 +93,15 @@ public static class RentabilidadEndpoints
                     Pagado = x.Sum(c => c.ImportePagado),
                     Pendiente = x.Sum(c => c.ImportePactado - c.ImportePagado)
                 }, ct);
+        var cobrosSaldo = await db.CobrosVenta.AsNoTracking()
+            .Where(x => ventaIds.Contains(x.VentaId) && !x.Anulado)
+            .GroupBy(x => x.VentaId)
+            .ToDictionaryAsync(x => x.Key, x => x.Sum(c => c.ImporteUsd), ct);
         return ventas.Select(v =>
         {
             var resumenCuotas = cuotas.GetValueOrDefault(v.Id);
             var saldo = CalculateCollectionBalance(v.PrecioTotal, v.MontoEntrega,
-                resumenCuotas?.Pagado ?? 0);
+                resumenCuotas?.Pagado ?? 0, cobrosSaldo.GetValueOrDefault(v.Id));
             var pendienteCuotas = Math.Max(resumenCuotas?.Pendiente ?? 0, 0);
             var costoOperativo = v.CostoCompraTotal + v.CostoEnvio + v.OtrosCostos;
             var iva = FinancialCalculator.CalculateIva(costoOperativo, v.AlicuotaIva.Porcentaje);
