@@ -186,6 +186,8 @@ nav a.router-link-active {
 .profile {
   flex: 0 0 auto;
   margin-top: 8px;
+  width: 100%;
+  min-width: 0;
 }
 .user-chip {
   display: flex;
@@ -215,18 +217,39 @@ nav a.router-link-active {
   border-radius: 8px;
   font-size: 13px;
 }
-/* Acciones del perfil (Cambiar contraseña, Salir): una línea, alineadas a la izquierda
-   y con el mismo color que los enlaces del menú. */
-.profile .logout {
+/* Acciones del perfil: ocupan el ancho del sidebar. El texto puede pasar a dos líneas
+   para que "Cambiar contraseña" no se recorte. PrimeVue fija overflow, padding y 1rem. */
+.profile .p-button.logout {
+  display: inline-flex;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  box-sizing: border-box;
   justify-content: flex-start;
-  gap: 10px;
-  white-space: nowrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  overflow: hidden;
+  white-space: normal;
+  font-size: 13px;
+  line-height: 1.25;
+  text-align: left;
   color: #c6d6ce;
   font-weight: 600;
 }
+.profile .p-button.logout > i {
+  flex: 0 0 auto;
+}
+.profile .p-button.logout > span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
+  text-align: left;
+  line-height: 1.25;
+}
 .profile .logout:hover { background: #ffffff12; color: #fff; }
-.sidebar-collapsed .profile .logout { justify-content: center; }
+.sidebar-collapsed .profile .p-button.logout { justify-content: center; padding-inline: 4px; }
 .logout:hover { background: #ffffff12; color: #fff; }
 .shell-overlay {
   display: none;
