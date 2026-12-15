@@ -27,6 +27,10 @@ public sealed record PartesResueltas(IReadOnlyList<ParteResuelta> Partes, decima
 /// <summary>Importes de una transferencia entre cajas: lo que sale del origen, lo que entra al destino y el equivalente USD de ambas patas.</summary>
 public sealed record ImportesTransferencia(decimal MontoUsd, decimal ImporteOrigen, decimal ImporteDestino);
 
+/// <summary>Lo mínimo de un movimiento de una caja en pesos para calcular su equivalente USD a costo promedio.</summary>
+public sealed record MovimientoCostoPromedio(Guid Id, TipoMovimiento Tipo, DateTimeOffset Fecha, DateTimeOffset CreatedAt,
+    decimal ImportePesos, decimal MontoUsd);
+
 /// <summary>
 /// Cajas por sucursal. Todas las sucursales tienen dos cajas predeterminadas ("Efectivo dólares" / "Efectivo pesos");
 /// las que tienen <see cref="Sucursal.UsaCuentasCaja"/> pueden sumar otras (bancos, otras cajas de efectivo).
@@ -95,9 +99,14 @@ public static class CuentasCajaService
         await db.MovimientosCaja.IgnoreQueryFilters().Where(x => x.CuentaCajaId == cuentaCajaId)
             .SumAsync(x => x.Tipo == TipoMovimiento.Ingreso ? x.ImporteMonedaCobro : -x.ImporteMonedaCobro, ct);
 
-    /// <summary>Saldos por caja de la sucursal: en la moneda de la caja y en su equivalente USD.</summary>
-    public static async Task<Dictionary<Guid, (decimal Saldo, decimal SaldoUsd)>> Saldos(AppDbContext db, Guid sucursalId, CancellationToken ct = default) =>
-        (await db.MovimientosCaja.IgnoreQueryFilters().Where(x => x.SucursalId == sucursalId)
+    /// <summary>
+    /// Saldos por caja de la sucursal: en la moneda de la caja y en su equivalente USD.
+    /// Cajas en dólares: el equivalente es la suma de Monto (USD). Cajas en pesos: costo promedio
+    /// (<see cref="CostoPromedioUsd"/>), para que una caja en pesos en cero no arrastre diferencias de cotización.
+    /// </summary>
+    public static async Task<Dictionary<Guid, (decimal Saldo, decimal SaldoUsd)>> Saldos(AppDbContext db, Guid sucursalId, CancellationToken ct = default)
+    {
+        var saldos = (await db.MovimientosCaja.IgnoreQueryFilters().Where(x => x.SucursalId == sucursalId)
             .GroupBy(x => x.CuentaCajaId)
             .Select(g => new
             {
@@ -105,7 +114,44 @@ public static class CuentasCajaService
                 Saldo = g.Sum(x => x.Tipo == TipoMovimiento.Ingreso ? x.ImporteMonedaCobro : -x.ImporteMonedaCobro),
                 SaldoUsd = g.Sum(x => x.Tipo == TipoMovimiento.Ingreso ? x.Monto : -x.Monto)
             }).ToListAsync(ct))
-        .ToDictionary(x => x.Key, x => (x.Saldo, x.SaldoUsd));
+            .ToDictionary(x => x.Key, x => (x.Saldo, x.SaldoUsd));
+
+        // Una sola consulta con las columnas justas de los movimientos de las cajas en pesos de la sucursal.
+        var movimientosPesos = await db.MovimientosCaja.IgnoreQueryFilters()
+            .Where(x => x.SucursalId == sucursalId && x.CuentaCaja!.Moneda == MonedaCaja.ARS)
+            .Select(x => new { x.CuentaCajaId, Mov = new MovimientoCostoPromedio(x.Id, x.Tipo, x.Fecha, x.CreatedAt, x.ImporteMonedaCobro, x.Monto) })
+            .ToListAsync(ct);
+        foreach (var caja in movimientosPesos.GroupBy(x => x.CuentaCajaId))
+        {
+            var saldo = saldos.GetValueOrDefault(caja.Key).Saldo;
+            saldos[caja.Key] = (saldo, CostoPromedioUsd(caja.Select(x => x.Mov)));
+        }
+        return saldos;
+    }
+
+    /// <summary>
+    /// Equivalente USD de una caja en pesos a costo promedio. Recorre los movimientos en orden (Fecha, CreatedAt, Id):
+    /// un ingreso suma pesos y USD; un retiro saca USD en la misma proporción que los pesos que salen.
+    /// Si los pesos quedan en cero, el equivalente es exactamente cero (sin residuos de cotización).
+    /// </summary>
+    public static decimal CostoPromedioUsd(IEnumerable<MovimientoCostoPromedio> movimientos)
+    {
+        decimal pesos = 0m, usd = 0m;
+        foreach (var m in movimientos.OrderBy(x => x.Fecha).ThenBy(x => x.CreatedAt).ThenBy(x => x.Id))
+        {
+            if (m.Tipo == TipoMovimiento.Ingreso)
+            {
+                pesos += m.ImportePesos; usd += m.MontoUsd;
+            }
+            else
+            {
+                var usdQueSale = pesos > 0 ? usd * (m.ImportePesos / pesos) : m.MontoUsd;
+                pesos -= m.ImportePesos; usd -= usdQueSale;
+            }
+            if (pesos < 0.005m) usd = 0m;
+        }
+        return Redondear(usd);
+    }
 
     /// <summary>
     /// Movimiento manual (Ingresar / Retirar dinero). Efectivo: alcanza caja.crear (lo exige el endpoint).
