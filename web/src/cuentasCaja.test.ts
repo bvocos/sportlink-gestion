@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   cajaPorDefecto, calcularTransferencia, etiquetaCaja, medioPagoPorCaja, opcionesCaja, opcionesMovimientoManual, opcionesTransferencia, puedeMoverCaja, requiereCotizacion,
-  motivoBancoBloqueado, SIN_PERMISO_INGRESO_BANCO, SIN_PERMISO_RETIRO_BANCO, type CuentaCaja,
+  motivoBancoBloqueado, SIN_PERMISO_INGRESO_BANCO, SIN_PERMISO_RETIRO_BANCO, equivalenteUsdCaja, LEYENDA_TOTAL_CAJAS, type CuentaCaja,
 } from './cuentasCaja'
 
 const efectivoUsd: CuentaCaja = { id: 'eu', nombre: 'Efectivo dólares', moneda: 'USD', tipo: 'Efectivo', esPredeterminada: true }
@@ -68,5 +68,31 @@ describe('cajas por cuenta', () => {
     expect(calcularTransferencia('ARS', 'ARS', 10000, 1000)).toEqual({ montoUsd: 10, acreditado: 10000 })
     expect(calcularTransferencia('ARS', 'USD', 1001, 200)).toEqual({ montoUsd: 5.01, acreditado: 5.01 })
     expect(calcularTransferencia('USD', 'ARS', 10, null)).toBeNull()
+  })
+})
+
+describe('total de cajas en USD', () => {
+  it('muestra la línea ≈ USD solo en las cajas en pesos', () => {
+    expect(equivalenteUsdCaja({ ...bancoArs, saldoUsdEquivalente: 500 })).toBe('≈ USD 500,00')
+    expect(equivalenteUsdCaja({ ...efectivoArs, saldoUsdEquivalente: 1234.5 })).toBe('≈ USD 1.234,50')
+    expect(equivalenteUsdCaja(efectivoArs)).toBe('≈ USD 0,00')
+    expect(equivalenteUsdCaja({ ...efectivoUsd, saldoUsdEquivalente: 3400 })).toBeNull()
+  })
+
+  it('explica cómo se arma el total', () => {
+    expect(LEYENDA_TOTAL_CAJAS).toBe('Cajas en dólares + cajas en pesos a su costo promedio')
+  })
+})
+
+describe('CajaView', () => {
+  it('usa la leyenda nueva y la línea ≈ USD en los recuadros de caja', async () => {
+    const { readFileSync } = await import('node:fs')
+    const vista = readFileSync(new URL('./views/CajaView.vue', import.meta.url), 'utf8')
+    const conCuentas = vista.slice(vista.indexOf('caja-total-row'), vista.indexOf('<div v-else class="summary-metrics">'))
+    expect(conCuentas).toContain('{{ LEYENDA_TOTAL_CAJAS }}')
+    expect(conCuentas).not.toContain('Calculado desde el historial')
+    expect(conCuentas).toContain('equivalenteUsdCaja(cuenta)')
+    // Sin varias cajas (Buenos Aires) el texto sigue como antes.
+    expect(vista.slice(vista.indexOf('<div v-else class="summary-metrics">'))).toContain('Calculado desde el historial')
   })
 })

@@ -18,7 +18,7 @@ import { TABLE_ROWS, TABLE_ROWS_OPTIONS } from "@/shared/tablePagination";
 import { montoEnUsd, validarCotizacion, type MonedaCaja } from "@/monedaCaja";
 import {
   cajaPorDefecto, calcularTransferencia, etiquetaCaja, motivoBancoBloqueado, opcionesMovimientoManual, opcionesTransferencia, puedeMoverCaja,
-  requiereCotizacion, useCuentasCaja, type CuentaCaja, type TipoMovimientoManual,
+  requiereCotizacion, useCuentasCaja, equivalenteUsdCaja, LEYENDA_TOTAL_CAJAS, type CuentaCaja, type TipoMovimientoManual,
 } from "@/cuentasCaja";
 
 const activeBranchName = computed(() => branchContext.state.active?.nombre ?? auth.state.user?.sucursalNombre);
@@ -242,13 +242,14 @@ onMounted(async () => {
         <article class="card metric">
           <small>Saldo (equivalente en USD)</small>
           <strong>{{ money(data.saldo) }}</strong>
-          <em>Calculado desde el historial</em>
+          <em>{{ LEYENDA_TOTAL_CAJAS }}</em>
         </article>
       </div>
       <div v-if="usaCuentasCaja" class="summary-metrics caja-cuentas">
         <article v-for="cuenta in cuentas" :key="cuenta.id" class="card metric caja-cuenta" :class="{ inactiva: cuenta.activa === false }">
           <small class="caja-cuenta-nombre">{{ cuenta.nombre }}</small>
           <strong>{{ formatSaldo(cuenta.saldo ?? 0, cuenta.moneda) }}</strong>
+          <em v-if="equivalenteUsdCaja(cuenta)" class="caja-cuenta-usd">{{ equivalenteUsdCaja(cuenta) }}</em>
           <span class="caja-cuenta-tags">
             <Tag :value="cuenta.moneda" severity="secondary" />
             <Tag v-if="cuenta.tipo === 'Banco'" value="Banco" severity="info" />
@@ -484,6 +485,10 @@ onMounted(async () => {
 }
 .caja-cuenta-nombre {
   overflow-wrap: anywhere;
+}
+.caja-cuenta-usd {
+  display: block;
+  font-size: 0.8rem;
 }
 .caja-cuenta-tags {
   display: flex;

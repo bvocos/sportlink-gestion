@@ -112,3 +112,13 @@ export function useCuentasCaja() {
   const buscar = (id?: string | null) => cuentas.value.find(x => x.id === id) ?? null
   return { usaCuentasCaja, cuentas, cargar, buscar }
 }
+
+/** Leyenda del total con varias cajas: cómo se arma el equivalente en USD. */
+export const LEYENDA_TOTAL_CAJAS = 'Cajas en dólares + cajas en pesos a su costo promedio'
+
+/** Línea "≈ USD x" debajo del saldo: solo en cajas en pesos (en dólares el saldo ya es el equivalente). */
+export function equivalenteUsdCaja(cuenta: Pick<CuentaCaja, 'moneda' | 'saldoUsdEquivalente'>) {
+  if (cuenta.moneda !== 'ARS') return null
+  const usd = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(cuenta.saldoUsdEquivalente ?? 0)
+  return `≈ USD ${usd}`
+}
