@@ -54,6 +54,7 @@ public static class CajaEndpoints
         var query = VisibleQuery(db.MovimientosCaja, user);
         var esAdmin = user.IsInRole("Administrador");
         var cuentas = new List<object>();
+        decimal? saldoCajas = null;
         if (activeSucursalId.HasValue)
         {
             await CuentasCajaService.EnsureDefaults(db, activeSucursalId.Value, ct);
@@ -66,12 +67,16 @@ public static class CajaEndpoints
                 if (!x.Activa && saldo == 0 && !esAdmin) continue;
                 cuentas.Add(new { x.Id, x.Nombre, x.Moneda, x.Tipo, x.Activa, x.EsPredeterminada, saldo, saldoUsdEquivalente = saldoUsd });
             }
+            // Con varias cajas el total es la suma de las cajas (todas, también las inactivas con movimientos):
+            // dólares por su importe y pesos a costo promedio. Sin varias cajas (Buenos Aires) queda como siempre.
+            if (await CuentasCajaService.UsaCuentasCaja(db, activeSucursalId.Value, ct))
+                saldoCajas = rows.Sum(x => saldos.GetValueOrDefault(x.Id).SaldoUsd);
         }
         var movimientos = VisibleQuery(db.MovimientosCaja.AsNoTracking(), user);
         if (cuentaId.HasValue) movimientos = movimientos.Where(x => x.CuentaCajaId == cuentaId.Value);
         return Results.Ok(new
         {
-            saldo = await query.SumAsync(x => x.Tipo == TipoMovimiento.Ingreso ? x.Monto : -x.Monto, ct),
+            saldo = saldoCajas ?? await query.SumAsync(x => x.Tipo == TipoMovimiento.Ingreso ? x.Monto : -x.Monto, ct),
             saldoUsd = await query.Where(x => x.MonedaCobro == MonedaCaja.USD)
                 .SumAsync(x => x.Tipo == TipoMovimiento.Ingreso ? x.ImporteMonedaCobro : -x.ImporteMonedaCobro, ct),
             saldoArs = await query.Where(x => x.MonedaCobro == MonedaCaja.ARS)
