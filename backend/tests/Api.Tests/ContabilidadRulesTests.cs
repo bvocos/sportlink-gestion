@@ -39,8 +39,38 @@ public sealed class ContabilidadRulesTests
         // Toda columna del flujo (los rubros y las dos de Caja) aparece en la respuesta con su fórmula.
         foreach (var c in Enum.GetValues<ColumnaFlujo>())
             Assert.Contains(FormulasContables.Columnas, x => x.Clave == c.ToString());
-        Assert.Contains("Gastos operativos!D", FormulasContables.Buscar("F-05")!.DiferenciaConPlanilla);
+        Assert.Contains("'Gastos operativos'!D", FormulasContables.Buscar("F-05")!.DiferenciaConPlanilla);
         Assert.NotNull(FormulasContables.Buscar("F-11")!.DiferenciaConPlanilla);
+        Assert.All(FormulasContables.Enlaces, e => Assert.False(string.IsNullOrWhiteSpace(e.EquivalentePlanilla), $"enlace {e.Columna} sin equivalente"));
+    }
+
+    [Theory]
+    [InlineData("F-01", "Financiamiento!H")]
+    [InlineData("F-02", "Financiamiento!I")]
+    [InlineData("F-03", "Gastos operativos!I")]
+    [InlineData("F-05", "Flujo diario!C:V")]
+    [InlineData("F-06", "Flujo diario!I:J")]
+    [InlineData("F-07", "Flujo diario!W:X")]
+    [InlineData("F-08", "Flujo diario!Y:Z")]
+    [InlineData("F-09", "Flujo diario!AA:AB")]
+    [InlineData("F-10", "Flujo diario!AC:AD")]
+    [InlineData("F-11", "Flujo diario!AE")]
+    [InlineData("F-13", "Flujo diario!E2")]
+    [InlineData("F-18", "Flujo diario!E:F")]
+    public void Catalogo_EquivalenteDirecto_TieneHojaYColumna(string id, string esperado) =>
+        Assert.Contains(esperado, FormulasContables.Buscar(id)!.EquivalentePlanilla);
+
+    [Fact]
+    public void Catalogo_ReglasNuevas_DicenQueNoTienenEquivalente_YLaH1QuedaDocumentada()
+    {
+        // Corte real/previsto, vencidas, conciliación, cambio de moneda, otros movimientos de Caja y gastos registrados.
+        foreach (var id in new[] { "F-12", "F-14", "F-15", "F-16", "F-17", "F-19" })
+            Assert.Equal(FormulasContables.SinEquivalente, FormulasContables.Buscar(id)!.EquivalentePlanilla);
+        var h1 = FormulasContables.Buscar("F-05")!.DiferenciaConPlanilla!;
+        Assert.Contains("Flujo diario!Q", h1);
+        Assert.Contains("+216.161,52", h1);
+        Assert.Contains("−122.751,08", h1);
+        Assert.Contains("$I$2", FormulasContables.Buscar("F-11")!.DiferenciaConPlanilla);
     }
 
     [Fact]
