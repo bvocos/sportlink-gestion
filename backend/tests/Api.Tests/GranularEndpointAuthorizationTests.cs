@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Api.Features.Auth;
+using Api.Features.Contabilidad;
 using Api.Features.Sucursales;
 using Api.Shared.Database;
 using Microsoft.AspNetCore.Authorization;
@@ -28,6 +29,45 @@ public sealed class GranularEndpointAuthorizationTests
         { "PATCH", "/api/sucursales/depositos/{id:guid}/estado" },
         { "DELETE", "/api/sucursales/depositos/{id:guid}" }
     };
+
+    public static TheoryData<string, string, string> ContabilidadEndpoints => new()
+    {
+        { "GET", "/api/contabilidad/flujo", "contabilidad.ver" },
+        { "GET", "/api/contabilidad/flujo/detalle", "contabilidad.ver" },
+        { "GET", "/api/contabilidad/formulas", "contabilidad.ver" },
+        { "GET", "/api/contabilidad/conceptos", "contabilidad.ver" },
+        { "GET", "/api/contabilidad/partidas", "contabilidad.ver" },
+        { "GET", "/api/contabilidad/partidas/{id:guid}", "contabilidad.ver" },
+        { "GET", "/api/contabilidad/partidas/export", "contabilidad.exportar" },
+        { "POST", "/api/contabilidad/partidas", "contabilidad.crear" },
+        { "PUT", "/api/contabilidad/partidas/{id:guid}", "contabilidad.editar" },
+        { "POST", "/api/contabilidad/partidas/{id:guid}/anular", "contabilidad.editar" },
+        { "DELETE", "/api/contabilidad/partidas/{id:guid}", "contabilidad.eliminar" },
+        { "GET", "/api/contabilidad/partidas/{id:guid}/candidatos-caja", "contabilidad.conciliar" },
+        { "POST", "/api/contabilidad/partidas/{id:guid}/conciliar", "contabilidad.conciliar" },
+        { "POST", "/api/contabilidad/partidas/{id:guid}/desconciliar", "contabilidad.conciliar" },
+        { "GET", "/api/contabilidad/config", "contabilidad.ver" },
+        { "PUT", "/api/contabilidad/config", "contabilidad.configurar" }
+    };
+
+    [Theory]
+    [MemberData(nameof(ContabilidadEndpoints))]
+    public async Task Contabilidad_CadaEndpointPideSuPermiso(string method, string route, string permiso)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Services.AddScoped<AppDbContext>(_ => null!);
+        await using var app = builder.Build();
+        app.MapContabilidadEndpoints();
+        var endpoint = ((IEndpointRouteBuilder)app).DataSources.SelectMany(x => x.Endpoints)
+            .OfType<RouteEndpoint>().Single(x => x.RoutePattern.RawText == route &&
+                x.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods.Contains(method));
+        var requisitos = endpoint.Metadata.GetOrderedMetadata<AuthorizationPolicy>().SelectMany(p => p.Requirements).OfType<PermisoRequirement>()
+            .Select(r => $"{r.Modulo}.{r.Accion}").ToList();
+        Assert.Equal([permiso], requisitos);
+        var partes = permiso.Split('.');
+        Assert.True((await Execute(partes[0], partes[1], permiso)).EndpointExecuted);
+        if (partes[1] != "ver") Assert.Equal(StatusCodes.Status403Forbidden, (await Execute(partes[0], partes[1], "contabilidad.ver")).StatusCode);
+    }
 
     [Fact]
     public async Task VentasVer_DoesNotAuthorize_Delete()

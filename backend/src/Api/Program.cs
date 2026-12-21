@@ -5,6 +5,7 @@ using Api.Features.Pedidos;
 using Api.Features.Auth;
 using Api.Features.Auditoria;
 using Api.Features.Clientes;
+using Api.Features.Contabilidad;
 using Api.Features.Cuotas;
 using Api.Features.Cotizaciones;
 using Api.Features.Dashboard;
@@ -176,6 +177,7 @@ app.MapSucursalEndpoints();
 app.MapStockEndpoints();
 app.MapImportacionEndpoints();
 app.MapPedidoEndpoints();
+app.MapContabilidadEndpoints();
 app.MapFallbackToFile("index.html").AllowAnonymous();
 using (var scope = app.Services.CreateScope())
 {
