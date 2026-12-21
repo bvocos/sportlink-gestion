@@ -24,3 +24,11 @@ export function usaSeguimientoPresupuestosActivo(
 export function requiereVariante(colores: string[] | null | undefined, usaImportaciones: boolean) {
   return !usaImportaciones && Boolean(colores?.length)
 }
+
+/** Contabilidad (partidas y flujo diario): solo si la sucursal activa (o la del usuario) lo tiene habilitado. Por defecto, deshabilitado. */
+export function usaContabilidadActiva(
+  active: { usaContabilidad?: boolean } | null | undefined,
+  user: { usaContabilidad?: boolean } | null | undefined,
+) {
+  return active ? active.usaContabilidad === true : user?.usaContabilidad === true
+}

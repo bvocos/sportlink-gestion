@@ -32,7 +32,7 @@ const isHistorical = (x: any) => String(x.id).toLowerCase() === historicalSucurs
 const blank = () => ({ nombre: '', nombreDeposito: '', depositoPropioId: null as string | null,
   razonSocial: '', cuit: '', condicionIva: null as string | null, domicilioFiscal: '',
   localidad: '', telefono: '', email: '', inicioActividades: '', ingresosBrutos: '',
-  puntoVentaAfip: null as number | null, activo: true, tieneLogo: false, usaImportaciones: true, usaCuentasCaja: false, usaPedidos: false, usaSeguimientoPresupuestos: false,
+  puntoVentaAfip: null as number | null, activo: true, tieneLogo: false, usaImportaciones: true, usaCuentasCaja: false, usaPedidos: false, usaSeguimientoPresupuestos: false, usaContabilidad: false,
   presupuestoTextoFinanciacion: '', presupuestoTextoEntrega: '', presupuestoTextoGarantia: '', presupuestoTextoValidez: '' })
 const form = ref(blank())
 
@@ -302,6 +302,13 @@ onBeforeUnmount(releaseLogoPreview)
               <label for="sucursal-seguimiento">Seguimiento de presupuestos</label>
               <small class="block text-color-secondary">Muestra a quién recontactar a los 7 y 20 días de cada presupuesto y permite registrar el resultado. Al activarlo por primera vez se incluyen los presupuestos de los últimos 30 días.</small>
               <small v-if="(form as any).seguimientoPresupuestosDesde" class="block text-color-secondary">Seguimiento desde el {{ new Date((form as any).seguimientoPresupuestosDesde + 'T00:00:00').toLocaleDateString('es-AR') }}.</small>
+            </div>
+          </div>
+          <div class="toggle-activo mt-3">
+            <ToggleSwitch v-model="form.usaContabilidad" input-id="sucursal-contabilidad" />
+            <div>
+              <label for="sucursal-contabilidad">Contabilidad (flujo de fondos)</label>
+              <small class="block text-color-secondary">Habilita las partidas previstas, el flujo diario en pesos y dólares y la conciliación con Caja. Los usuarios necesitan además el permiso Contabilidad.</small>
             </div>
           </div>
         </section>

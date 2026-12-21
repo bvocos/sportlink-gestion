@@ -28,7 +28,7 @@ const selected = ref<any | null>(null)
 const showDetail = ref(false)
 const loadError = ref('')
 
-const modulos = ['', 'Ventas', 'Cuotas', 'Caja', 'Clientes', 'Usuarios', 'Administración']
+const modulos = ['', 'Ventas', 'Cuotas', 'Caja', 'Contabilidad', 'Clientes', 'Usuarios', 'Administración']
 const acciones = ['', 'Creación', 'Modificación', 'Eliminación']
 
 const filters = ref({
