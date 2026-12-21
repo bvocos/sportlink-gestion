@@ -21,6 +21,16 @@ public enum EstadoPresupuesto { Borrador, Enviado, Aceptado, Rechazado, Vencido 
 public enum EstadoPedido { Abierto, Enviado, Recibido, Cancelado }
 /// <summary>Comportamiento de un estado de seguimiento: Abierto sigue en seguimiento; Ganado y Perdido lo cierran.</summary>
 public enum TipoEstadoSeguimiento { Abierto, Ganado, Perdido }
+/// <summary>Sentido de una partida de contabilidad. Se deriva del rubro (ver <c>PartidaRules.TipoDe</c>).</summary>
+public enum TipoPartida { Ingreso, Egreso }
+/// <summary>Rubro de una partida prevista. Se guarda por nombre (string), nunca por número.</summary>
+public enum RubroPartida
+{
+    Financiamiento, CobroVenta, VentaProyectada,
+    GastoImportacion, SalidaBancaria, GastoOperativo, Impuesto, OtroEgreso
+}
+/// <summary>"Vencida" no se guarda: es una Pendiente con fecha anterior a hoy.</summary>
+public enum EstadoPartida { Pendiente, Realizada, Anulada }
 public sealed class Deposito : AuditableEntity
 {
     public Guid? SucursalId { get; set; }
@@ -61,6 +71,8 @@ public sealed class Sucursal : AuditableEntity
     public bool UsaSeguimientoPresupuestos { get; set; }
     /// <summary>Presupuestos con Fecha igual o posterior entran al seguimiento. Se fija al activarlo por primera vez.</summary>
     public DateOnly? SeguimientoPresupuestosDesde { get; set; }
+    /// <summary>true = la sucursal usa el módulo de Contabilidad (partidas previstas y flujo diario). Se activa a mano.</summary>
+    public bool UsaContabilidad { get; set; }
     // Textos opcionales del PDF de presupuesto. null = se usa el texto estándar (ver PresupuestoPdf).
     public string? PresupuestoTextoFinanciacion { get; set; }
     public string? PresupuestoTextoEntrega { get; set; }
@@ -370,6 +382,50 @@ public sealed class PresupuestoContacto : AuditableEntity
     public string? Nota { get; set; }
     /// <summary>Solo para estados de tipo Abierto.</summary>
     public DateOnly? ProximoContacto { get; set; }
+}
+/// <summary>
+/// Contabilidad: ingreso o egreso previsto que no está (todavía) en Caja. Lo real sale siempre de MovimientoCaja;
+/// una partida pasa a Realizada solo al vincularla (conciliarla) con un movimiento real de Caja.
+/// Los vínculos a venta, cuota, importación y cliente son de referencia (ON DELETE SET NULL, sin cascada):
+/// editar o borrar una venta no se bloquea por una partida.
+/// </summary>
+public sealed class Partida : AuditableEntity, ISucursalScoped
+{
+    public Guid SucursalId { get; set; } public Sucursal Sucursal { get; set; } = null!;
+    public RubroPartida Rubro { get; set; }
+    /// <summary>Derivado del rubro; se guarda como columna para consultar.</summary>
+    public TipoPartida Tipo { get; set; }
+    /// <summary>Fecha prevista.</summary>
+    public DateOnly Fecha { get; set; }
+    public string Concepto { get; set; } = "";
+    public string? Detalle { get; set; }
+    public string? Nota { get; set; }
+    public MonedaCaja Moneda { get; set; }
+    /// <summary>Importe (&gt; 0) en la moneda de la partida.</summary>
+    public decimal Importe { get; set; }
+    public decimal? Cotizacion { get; set; }
+    /// <summary>Informativo: USD = Importe; ARS = Importe / Cotizacion; null sin cotización. No interviene en el flujo.</summary>
+    public decimal? ImporteUsd { get; set; }
+    public EstadoPartida Estado { get; set; } = EstadoPartida.Pendiente;
+    /// <summary>Conciliación: movimiento real de Caja que representa a la partida (uno a uno).</summary>
+    public Guid? MovimientoCajaId { get; set; }
+    /// <summary>Fecha (argentina) del movimiento conciliado.</summary>
+    public DateOnly? FechaReal { get; set; }
+    public Guid? VentaId { get; set; }
+    public Guid? CuotaId { get; set; }
+    public Guid? ImportacionId { get; set; }
+    public Guid? ClienteId { get; set; }
+    /// <summary>Clave del importador de la planilla (Fase 2). Única por sucursal.</summary>
+    public string? ExternalKey { get; set; }
+}
+/// <summary>Configuración de Contabilidad de una sucursal (una fila por sucursal).</summary>
+public sealed class SucursalContabilidadConfig : AuditableEntity, ISucursalScoped
+{
+    public Guid SucursalId { get; set; } public Sucursal Sucursal { get; set; } = null!;
+    /// <summary>Saldo mínimo de caja en pesos; null = el estado MÍNIMO no aplica a pesos.</summary>
+    public decimal? MinimoCajaArs { get; set; }
+    /// <summary>Saldo mínimo de caja en dólares; null = el estado MÍNIMO no aplica a dólares.</summary>
+    public decimal? MinimoCajaUsd { get; set; }
 }
 public sealed class PresupuestoLinea : AuditableEntity
 {

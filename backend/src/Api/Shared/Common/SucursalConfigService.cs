@@ -17,6 +17,12 @@ public static class SucursalConfigService
     public static async Task<bool> UsaSeguimientoPresupuestos(AppDbContext db, Guid sucursalId, CancellationToken ct = default) =>
         await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId).Select(x => x.UsaSeguimientoPresupuestos).SingleOrDefaultAsync(ct);
 
+    public const string ContabilidadDeshabilitada = "El módulo de contabilidad no está habilitado para esta sucursal.";
+
+    /// <summary>Si la sucursal usa el módulo de Contabilidad (partidas y flujo diario). Sucursal inexistente → false.</summary>
+    public static async Task<bool> UsaContabilidad(AppDbContext db, Guid sucursalId, CancellationToken ct = default) =>
+        await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId).Select(x => x.UsaContabilidad).SingleOrDefaultAsync(ct);
+
     /// <summary>Si la sucursal usa el módulo de pedidos. Sucursal inexistente → false.</summary>
     public static async Task<bool> UsaPedidos(AppDbContext db, Guid sucursalId, CancellationToken ct = default) =>
         await db.Sucursales.AsNoTracking().Where(x => x.Id == sucursalId).Select(x => x.UsaPedidos).SingleOrDefaultAsync(ct);

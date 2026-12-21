@@ -719,6 +719,115 @@ namespace Api.Migrations
                     b.ToTable("MovimientosStock");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.Partida", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ClienteId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Concepto")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("citext");
+
+                    b.Property<decimal?>("Cotizacion")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CuotaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Detalle")
+                        .HasMaxLength(500)
+                        .HasColumnType("citext");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasMaxLength(15)
+                        .HasColumnType("character varying(15)");
+
+                    b.Property<string>("ExternalKey")
+                        .HasMaxLength(200)
+                        .HasColumnType("citext");
+
+                    b.Property<DateOnly>("Fecha")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("FechaReal")
+                        .HasColumnType("date");
+
+                    b.Property<Guid?>("ImportacionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Importe")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal?>("ImporteUsd")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("Moneda")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)");
+
+                    b.Property<Guid?>("MovimientoCajaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Nota")
+                        .HasMaxLength(1000)
+                        .HasColumnType("citext");
+
+                    b.Property<string>("Rubro")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<Guid>("SucursalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Tipo")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("VentaId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClienteId");
+
+                    b.HasIndex("CuotaId");
+
+                    b.HasIndex("ImportacionId");
+
+                    b.HasIndex("MovimientoCajaId")
+                        .IsUnique()
+                        .HasFilter("\"MovimientoCajaId\" IS NOT NULL");
+
+                    b.HasIndex("VentaId");
+
+                    b.HasIndex("SucursalId", "Estado");
+
+                    b.HasIndex("SucursalId", "ExternalKey")
+                        .IsUnique()
+                        .HasFilter("\"ExternalKey\" IS NOT NULL");
+
+                    b.HasIndex("SucursalId", "Fecha");
+
+                    b.HasIndex("SucursalId", "Rubro");
+
+                    b.ToTable("Partidas");
+                });
+
             modelBuilder.Entity("Api.Shared.Database.Pedido", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1235,6 +1344,11 @@ namespace Api.Migrations
                     b.Property<DateTimeOffset?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("UsaContabilidad")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<bool>("UsaCuentasCaja")
                         .HasColumnType("boolean");
 
@@ -1265,6 +1379,35 @@ namespace Api.Migrations
                         .HasFilter("\"Cuit\" IS NOT NULL AND \"PuntoVentaAfip\" IS NOT NULL");
 
                     b.ToTable("Sucursales");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.SucursalContabilidadConfig", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal?>("MinimoCajaArs")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal?>("MinimoCajaUsd")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<Guid>("SucursalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SucursalId")
+                        .IsUnique();
+
+                    b.ToTable("SucursalesContabilidadConfig");
                 });
 
             modelBuilder.Entity("Api.Shared.Database.SucursalLogo", b =>
@@ -1798,6 +1941,42 @@ namespace Api.Migrations
                     b.Navigation("Venta");
                 });
 
+            modelBuilder.Entity("Api.Shared.Database.Partida", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Cliente", null)
+                        .WithMany()
+                        .HasForeignKey("ClienteId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Api.Shared.Database.Cuota", null)
+                        .WithMany()
+                        .HasForeignKey("CuotaId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Api.Shared.Database.Importacion", null)
+                        .WithMany()
+                        .HasForeignKey("ImportacionId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Api.Shared.Database.MovimientoCaja", null)
+                        .WithMany()
+                        .HasForeignKey("MovimientoCajaId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Api.Shared.Database.Sucursal", "Sucursal")
+                        .WithMany()
+                        .HasForeignKey("SucursalId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Api.Shared.Database.Venta", null)
+                        .WithMany()
+                        .HasForeignKey("VentaId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Sucursal");
+                });
+
             modelBuilder.Entity("Api.Shared.Database.Pedido", b =>
                 {
                     b.HasOne("Api.Shared.Database.Deposito", "DepositoRecepcion")
@@ -1939,6 +2118,17 @@ namespace Api.Migrations
                         .IsRequired();
 
                     b.Navigation("DepositoPropio");
+                });
+
+            modelBuilder.Entity("Api.Shared.Database.SucursalContabilidadConfig", b =>
+                {
+                    b.HasOne("Api.Shared.Database.Sucursal", "Sucursal")
+                        .WithMany()
+                        .HasForeignKey("SucursalId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Sucursal");
                 });
 
             modelBuilder.Entity("Api.Shared.Database.SucursalLogo", b =>

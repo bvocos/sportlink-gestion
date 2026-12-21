@@ -48,6 +48,18 @@ public sealed class PermissionMatrixTests
     }
 
     [Fact]
+    public void Contabilidad_NoSeConcedeDesdeLegacy_YValidaSusAcciones()
+    {
+        Assert.False(PermisosMatriz.DesdeJson("[\"caja\",\"gastos\",\"rentabilidad\",\"ventas\"]").Puede("contabilidad", "ver"));
+        var matriz = JsonSerializer.Deserialize<PermisosMatriz>("""{"contabilidad":{"ver":true,"conciliar":true,"configurar":false}}""")!;
+        Assert.Empty(matriz.Validar());
+        Assert.True(matriz.Puede("contabilidad", "conciliar")); Assert.False(matriz.Puede("contabilidad", "configurar"));
+        Assert.True(JsonSerializer.Deserialize<PermisosMatriz>("""{"contabilidad":{"aprobar":true}}""")!.Validar().ContainsKey("permisos.contabilidad"));
+        Assert.False(matriz.PuedeVerMontos("contabilidad"));
+        Assert.DoesNotContain("contabilidad", Permissions.ModulosConMontos);
+    }
+
+    [Fact]
     public async Task Administrator_IsAlwaysAuthorized()
     {
         var identity = new ClaimsIdentity([new Claim(ClaimTypes.Role, "Administrador")], "test");

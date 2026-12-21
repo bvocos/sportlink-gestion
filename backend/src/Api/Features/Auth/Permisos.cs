@@ -162,7 +162,7 @@ public sealed record AccionPermiso(
     string Clave, string Etiqueta, string Descripcion, IReadOnlyList<string> Requiere,
     string? HeredaDe = null, bool Sensible = false, string? RequiereFlagSucursal = null);
 
-/// <summary>Módulo del catálogo. <c>RequiereFlagSucursal</c>: usaImportaciones, usaPedidos, usaCuentasCaja o usaSeguimientoPresupuestos.</summary>
+/// <summary>Módulo del catálogo. <c>RequiereFlagSucursal</c>: una de <see cref="Permissions.FlagsSucursal"/>.</summary>
 public sealed record ModuloPermiso(
     string Clave, string Etiqueta, string Descripcion, string Grupo, int Orden, string? RequiereFlagSucursal,
     IReadOnlyList<AccionPermiso> Acciones);
@@ -181,6 +181,9 @@ public static class Permissions
     public const string FlagPedidos = "usaPedidos";
     public const string FlagSeguimientoPresupuestos = "usaSeguimientoPresupuestos";
     public const string FlagCuentasCaja = "usaCuentasCaja";
+    public const string FlagContabilidad = "usaContabilidad";
+    /// <summary>Banderas de sucursal válidas para <c>RequiereFlagSucursal</c> (módulos y acciones).</summary>
+    public static readonly IReadOnlyList<string> FlagsSucursal = [FlagImportaciones, FlagPedidos, FlagSeguimientoPresupuestos, FlagCuentasCaja, FlagContabilidad];
 
     private static AccionPermiso Ver(string descripcion, string? heredaDe = null) =>
         new("ver", "Acceso al módulo", descripcion, [], heredaDe);
@@ -277,6 +280,16 @@ public static class Permissions
         ]),
         new("rentabilidad", "Rentabilidad", "Reporte de rentabilidad por venta.", "Finanzas", 130, null,
             [Ver("Ver y exportar el reporte de rentabilidad.")]),
+        new("contabilidad", "Contabilidad", "Partidas previstas, flujo diario de fondos por moneda y conciliación con Caja.", "Finanzas", 140, FlagContabilidad,
+        [
+            Ver("Ver el flujo diario, las partidas, las fórmulas y los enlaces."),
+            Accion("contabilidad", "crear", "Crear partidas", "Cargar ingresos y egresos previstos."),
+            Accion("contabilidad", "editar", "Editar y anular partidas", "Modificar partidas pendientes y anularlas."),
+            Accion("contabilidad", "eliminar", "Eliminar partidas", "Borrar partidas que no estén realizadas.", sensible: true),
+            Accion("contabilidad", "conciliar", "Conciliar con Caja", "Vincular una partida con su movimiento real de Caja y deshacer la vinculación."),
+            Accion("contabilidad", "exportar", "Exportar partidas", "Descargar las partidas en CSV."),
+            Accion("contabilidad", "configurar", "Configurar mínimos de caja", "Definir el saldo mínimo de caja en pesos y en dólares.", sensible: true)
+        ]),
         // ── Sistema ─────────────────────────────────────────────────────────────
         new("administracion", "Productos", "Productos (tipos de césped), precios y colores.", "Sistema", 210, null,
         [

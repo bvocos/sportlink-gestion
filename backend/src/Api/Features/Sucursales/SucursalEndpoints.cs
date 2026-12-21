@@ -17,7 +17,7 @@ public record SucursalRequest(string Nombre, Guid? DepositoPropioId, int? PuntoV
     string? IngresosBrutos = null, bool UsaImportaciones = true, bool? UsaCuentasCaja = null,
     string? PresupuestoTextoFinanciacion = null, string? PresupuestoTextoEntrega = null,
     string? PresupuestoTextoGarantia = null, string? PresupuestoTextoValidez = null, bool? UsaPedidos = null,
-    bool? UsaSeguimientoPresupuestos = null);
+    bool? UsaSeguimientoPresupuestos = null, bool? UsaContabilidad = null);
 public record EstadoMaestroRequest(bool Activo);
 
 public static class SucursalEndpoints
@@ -59,7 +59,7 @@ public static class SucursalEndpoints
         int UsuariosAsignados, bool TieneLogo, DateTimeOffset? LogoActualizado, bool UsaImportaciones, bool UsaCuentasCaja,
         string? PresupuestoTextoFinanciacion, string? PresupuestoTextoEntrega,
         string? PresupuestoTextoGarantia, string? PresupuestoTextoValidez, bool UsaPedidos,
-        bool UsaSeguimientoPresupuestos, DateOnly? SeguimientoPresupuestosDesde);
+        bool UsaSeguimientoPresupuestos, DateOnly? SeguimientoPresupuestosDesde, bool UsaContabilidad);
     private static SucursalResponse SucursalDto(Sucursal x, int usuariosAsignados = 0,
         bool tieneLogo = false, DateTimeOffset? logoActualizado = null) => new(
         x.Id, x.Nombre, x.DepositoPropioId, x.DepositoPropio.Nombre, x.PuntoVentaAfip,
@@ -67,7 +67,7 @@ public static class SucursalEndpoints
         x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, usuariosAsignados,
         tieneLogo, logoActualizado, x.UsaImportaciones, x.UsaCuentasCaja,
         x.PresupuestoTextoFinanciacion, x.PresupuestoTextoEntrega, x.PresupuestoTextoGarantia, x.PresupuestoTextoValidez,
-        x.UsaPedidos, x.UsaSeguimientoPresupuestos, x.SeguimientoPresupuestosDesde);
+        x.UsaPedidos, x.UsaSeguimientoPresupuestos, x.SeguimientoPresupuestosDesde, x.UsaContabilidad);
     private static string? Clean(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
     internal static string? NormalizeCuit(string? value)
     {
@@ -133,6 +133,8 @@ public static class SucursalEndpoints
         if (r.UsaPedidos.HasValue) x.UsaPedidos = r.UsaPedidos.Value;
         // null = no cambiar. Al activarlo, PrepararActivacion fija la fecha de inicio y los estados iniciales.
         if (r.UsaSeguimientoPresupuestos.HasValue) x.UsaSeguimientoPresupuestos = r.UsaSeguimientoPresupuestos.Value;
+        // null = no cambiar (clientes anteriores a Contabilidad). Se activa a mano por sucursal.
+        if (r.UsaContabilidad.HasValue) x.UsaContabilidad = r.UsaContabilidad.Value;
         // Textos del presupuesto: null = no cambiar (clientes que no los envían); vacío o en blanco = volver al texto estándar.
         if (r.PresupuestoTextoFinanciacion is not null) x.PresupuestoTextoFinanciacion = SucursalTextosPresupuesto.Normalize(r.PresupuestoTextoFinanciacion);
         if (r.PresupuestoTextoEntrega is not null) x.PresupuestoTextoEntrega = SucursalTextosPresupuesto.Normalize(r.PresupuestoTextoEntrega);
@@ -222,7 +224,7 @@ public static class SucursalEndpoints
                 x.Telefono, x.Email, x.InicioActividades, x.IngresosBrutos, x.Usuarios.Count,
                 x.Logo != null, x.Logo == null ? null : x.Logo.UpdatedAt, x.UsaImportaciones, x.UsaCuentasCaja,
                 x.PresupuestoTextoFinanciacion, x.PresupuestoTextoEntrega, x.PresupuestoTextoGarantia, x.PresupuestoTextoValidez,
-                x.UsaPedidos, x.UsaSeguimientoPresupuestos, x.SeguimientoPresupuestosDesde))
+                x.UsaPedidos, x.UsaSeguimientoPresupuestos, x.SeguimientoPresupuestosDesde, x.UsaContabilidad))
             .ToListAsync(ct);
     private static async Task<IResult?> CommonValidation(SucursalRequest r, Guid? except, AppDbContext db, CancellationToken ct)
     {

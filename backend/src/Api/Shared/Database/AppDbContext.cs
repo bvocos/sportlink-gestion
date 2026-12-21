@@ -33,6 +33,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     public DbSet<Pedido> Pedidos => Set<Pedido>(); public DbSet<PedidoLinea> PedidoLineas => Set<PedidoLinea>();
     public DbSet<EstadoSeguimiento> EstadosSeguimiento => Set<EstadoSeguimiento>();
     public DbSet<PresupuestoContacto> PresupuestoContactos => Set<PresupuestoContacto>();
+    public DbSet<Partida> Partidas => Set<Partida>();
+    public DbSet<SucursalContabilidadConfig> SucursalesContabilidadConfig => Set<SucursalContabilidadConfig>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -51,6 +53,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<PresupuestoContacto>().HasQueryFilter(x => CurrentSucursalId != null && x.Presupuesto.SucursalId == CurrentSucursalId);
         b.Entity<Gasto>().HasQueryFilter(x => CurrentSucursalId != null && x.SucursalId == CurrentSucursalId);
         b.Entity<CuentaCaja>().HasQueryFilter(x => CurrentSucursalId != null && x.SucursalId == CurrentSucursalId);
+        b.Entity<Partida>().HasQueryFilter(x => CurrentSucursalId != null && x.SucursalId == CurrentSucursalId);
+        b.Entity<SucursalContabilidadConfig>().HasQueryFilter(x => CurrentSucursalId != null && x.SucursalId == CurrentSucursalId);
+        ConfigureContabilidad(b);
         b.Entity<CuentaCaja>().Property(x => x.Nombre).HasMaxLength(80);
         b.Entity<CuentaCaja>().Property(x => x.Moneda).HasConversion<string>();
         b.Entity<CuentaCaja>().Property(x => x.Tipo).HasConversion<string>();
@@ -97,6 +102,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         b.Entity<Sucursal>().Property(x => x.UsaImportaciones).HasDefaultValue(true);
         b.Entity<Sucursal>().Property(x => x.UsaPedidos).HasDefaultValue(false);
         b.Entity<Sucursal>().Property(x => x.UsaSeguimientoPresupuestos).HasDefaultValue(false);
+        b.Entity<Sucursal>().Property(x => x.UsaContabilidad).HasDefaultValue(false);
         b.Entity<Sucursal>().Property(x => x.PresupuestoTextoFinanciacion).HasMaxLength(SucursalTextosPresupuesto.MaxFinanciacion);
         b.Entity<Sucursal>().Property(x => x.PresupuestoTextoEntrega).HasMaxLength(SucursalTextosPresupuesto.MaxEntrega);
         b.Entity<Sucursal>().Property(x => x.PresupuestoTextoGarantia).HasMaxLength(SucursalTextosPresupuesto.MaxGarantia);
@@ -246,6 +252,44 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     }
 
     /// <summary>
+    /// Contabilidad (partidas previstas y mínimos de caja). Todos los vínculos de referencia de una partida usan
+    /// ON DELETE SET NULL: Ventas, Cuotas, Caja e Importaciones siguen borrando y editando igual que antes.
+    /// </summary>
+    private static void ConfigureContabilidad(ModelBuilder b)
+    {
+        var p = b.Entity<Partida>();
+        p.Property(x => x.Rubro).HasConversion<string>().HasMaxLength(30);
+        p.Property(x => x.Tipo).HasConversion<string>().HasMaxLength(10);
+        p.Property(x => x.Estado).HasConversion<string>().HasMaxLength(15);
+        p.Property(x => x.Moneda).HasConversion<string>().HasMaxLength(3);
+        p.Property(x => x.Concepto).HasMaxLength(200);
+        p.Property(x => x.Detalle).HasMaxLength(500);
+        p.Property(x => x.Nota).HasMaxLength(1000);
+        p.Property(x => x.ExternalKey).HasMaxLength(200);
+        p.Property(x => x.Importe).HasColumnType("decimal(18,2)");
+        p.Property(x => x.ImporteUsd).HasColumnType("decimal(18,2)");
+        p.Property(x => x.Cotizacion).HasColumnType("decimal(18,4)");
+        p.HasIndex(x => new { x.SucursalId, x.Fecha });
+        p.HasIndex(x => new { x.SucursalId, x.Rubro });
+        p.HasIndex(x => new { x.SucursalId, x.Estado });
+        p.HasIndex(x => new { x.SucursalId, x.ExternalKey }).IsUnique().HasFilter("\"ExternalKey\" IS NOT NULL");
+        // Un movimiento de Caja concilia a lo sumo una partida.
+        p.HasIndex(x => x.MovimientoCajaId).IsUnique().HasFilter("\"MovimientoCajaId\" IS NOT NULL");
+        p.HasIndex(x => x.CuotaId);
+        p.HasOne(x => x.Sucursal).WithMany().HasForeignKey(x => x.SucursalId).OnDelete(DeleteBehavior.Restrict);
+        p.HasOne<MovimientoCaja>().WithMany().HasForeignKey(x => x.MovimientoCajaId).OnDelete(DeleteBehavior.SetNull);
+        p.HasOne<Venta>().WithMany().HasForeignKey(x => x.VentaId).OnDelete(DeleteBehavior.SetNull);
+        p.HasOne<Cuota>().WithMany().HasForeignKey(x => x.CuotaId).OnDelete(DeleteBehavior.SetNull);
+        p.HasOne<Importacion>().WithMany().HasForeignKey(x => x.ImportacionId).OnDelete(DeleteBehavior.SetNull);
+        p.HasOne<Cliente>().WithMany().HasForeignKey(x => x.ClienteId).OnDelete(DeleteBehavior.SetNull);
+        var c = b.Entity<SucursalContabilidadConfig>();
+        c.Property(x => x.MinimoCajaArs).HasColumnType("decimal(18,2)");
+        c.Property(x => x.MinimoCajaUsd).HasColumnType("decimal(18,2)");
+        c.HasIndex(x => x.SucursalId).IsUnique();
+        c.HasOne(x => x.Sucursal).WithMany().HasForeignKey(x => x.SucursalId).OnDelete(DeleteBehavior.Cascade);
+    }
+
+    /// <summary>
     /// SQL Server (collation CI_AS) compara texto sin distinguir mayúsculas: búsquedas, logins y nombres únicos.
     /// En PostgreSQL se replica con el tipo citext en todas las columnas de texto del dominio.
     /// </summary>
@@ -321,7 +365,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
     private static bool IsSensitive(string name) => name.Contains("Password", StringComparison.OrdinalIgnoreCase) || name.Contains("Hash", StringComparison.OrdinalIgnoreCase);
 
     private static object? Printable(object? value) => value is DateOnly date ? date.ToString("yyyy-MM-dd") : value;
-    private static string ModuleFor(string entity) => entity switch { "Venta" or "Remito" or "CobroVenta" => "Ventas", "Cuota" => "Cuotas", "MovimientoCaja" => "Caja", "MovimientoStock" or "LoteStock" or "Rollo" or "Importacion" or "Pedido" or "PedidoLinea" => "Stock", "Gasto" => "Gastos", "Presupuesto" or "PresupuestoLinea" or "PresupuestoContacto" or "EstadoSeguimiento" => "Presupuestos", "Cliente" => "Clientes", "Usuario" => "Usuarios", "CuentaCaja" => "Caja", "Deposito" or "Sucursal" or "SucursalLogo" or "TipoCesped" or "AlicuotaIva" or "Configuracion" => "Administración", _ => entity };
+    private static string ModuleFor(string entity) => entity switch { "Venta" or "Remito" or "CobroVenta" => "Ventas", "Cuota" => "Cuotas", "MovimientoCaja" => "Caja", "MovimientoStock" or "LoteStock" or "Rollo" or "Importacion" or "Pedido" or "PedidoLinea" => "Stock", "Gasto" => "Gastos", "Presupuesto" or "PresupuestoLinea" or "PresupuestoContacto" or "EstadoSeguimiento" => "Presupuestos", "Cliente" => "Clientes", "Partida" or "SucursalContabilidadConfig" => "Contabilidad", "Usuario" => "Usuarios", "CuentaCaja" => "Caja", "Deposito" or "Sucursal" or "SucursalLogo" or "TipoCesped" or "AlicuotaIva" or "Configuracion" => "Administración", _ => entity };
 }
 
 public static class SeedData

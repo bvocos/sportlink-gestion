@@ -47,7 +47,9 @@ public sealed class PermisosCatalogoIntegrationTests
                     PermisosCatalogMigration.CatalogoHistorico.TryGetValue(partes[0], out var historicas) && historicas.Contains(partes[1]),
                     $"{modulo.Clave}.{accion.Clave} hereda de {origen}, que no existe");
             }
-            if (modulo.RequiereFlagSucursal is { } flag) Assert.Contains(flag, new[] { "usaImportaciones", "usaPedidos", "usaCuentasCaja" });
+            if (modulo.RequiereFlagSucursal is { } flag) Assert.Contains(flag, new[] { "usaImportaciones", "usaPedidos", "usaCuentasCaja", "usaContabilidad" });
+            if (modulo.RequiereFlagSucursal is { } flagModulo) Assert.Contains(flagModulo, Permissions.FlagsSucursal);
+            if (accion.RequiereFlagSucursal is { } flagAccion) Assert.Contains(flagAccion, Permissions.FlagsSucursal);
         }
         Assert.Equal(["ventas", "cuotas"], Permissions.ModulosConMontos);
         Assert.DoesNotContain("eliminar", Permissions.Catalogo["stock"]);
@@ -84,6 +86,34 @@ public sealed class PermisosCatalogoIntegrationTests
         // caja.moverBanco: en los perfiles que tienen caja.crear, y en ningún otro.
         Assert.All(Permissions.Perfiles, p => Assert.Equal(p.Permisos.Contains("caja.crear"), p.Permisos.Contains("caja.moverBanco")));
         Assert.Contains("caja.moverBanco", administrativo);
+    }
+
+    [Fact]
+    public void Contabilidad_EnFinanzas_ConFlag_SinPerfiles_YLaMigracionNoConcedeNada()
+    {
+        var modulo = Permissions.Modulos.Single(x => x.Clave == "contabilidad");
+        Assert.Equal("Finanzas", modulo.Grupo);
+        Assert.Equal(Permissions.FlagContabilidad, modulo.RequiereFlagSucursal);
+        Assert.Equal("usaContabilidad", Permissions.FlagContabilidad);
+        Assert.Equal(["ver", "crear", "editar", "eliminar", "conciliar", "exportar", "configurar"], Permissions.Catalogo["contabilidad"]);
+        Assert.True(Permissions.Buscar("contabilidad.eliminar")!.Sensible);
+        Assert.True(Permissions.Buscar("contabilidad.configurar")!.Sensible);
+        Assert.All(modulo.Acciones, a => Assert.Null(a.HeredaDe)); // nadie lo recibe por herencia
+        // Ningún perfil predefinido lo trae; el Administrador lo tiene como todo.
+        Assert.All(Permissions.Perfiles, p => Assert.DoesNotContain(p.Permisos, x => x.StartsWith("contabilidad.")));
+        Assert.True(PermisosMatriz.Todos().Puede("contabilidad", "configurar"));
+        // La migración de permisos no escribe nada de contabilidad (ni en usuarios con todo lo demás) y sigue idempotente.
+        var completo = JsonSerializer.Serialize(PermisosMatriz.Todos().Modulos.Where(x => x.Key != "contabilidad").ToDictionary(x => x.Key, x => x.Value));
+        var migrado = PermisosCatalogMigration.Migrar(completo, out var copiadas) ?? completo;
+        Assert.DoesNotContain(copiadas, x => x.StartsWith("contabilidad."));
+        Assert.Null(JsonNode.Parse(migrado)!["contabilidad"]);
+        Assert.Null(PermisosCatalogMigration.Migrar(migrado, out _));
+        foreach (var legacy in new[] { """["caja","gastos","rentabilidad"]""", "[]" })
+        {
+            var json = PermisosCatalogMigration.Migrar(legacy, out _)!;
+            Assert.Null(JsonNode.Parse(json)!["contabilidad"]);
+            Assert.False(PermisosMatriz.DesdeJson(legacy).Puede("contabilidad", "ver"));
+        }
     }
 
     [Fact]
@@ -359,6 +389,8 @@ public sealed class PermisosCatalogoIntegrationTests
             var modulos = catalogo.GetProperty("modulos").EnumerateArray().ToDictionary(x => x.GetProperty("clave").GetString()!);
             Assert.Equal("usaPedidos", modulos["pedidos"].GetProperty("requiereFlagSucursal").GetString());
             Assert.Equal("usaImportaciones", modulos["importaciones"].GetProperty("requiereFlagSucursal").GetString());
+            Assert.Equal("usaContabilidad", modulos["contabilidad"].GetProperty("requiereFlagSucursal").GetString());
+            Assert.Equal("Finanzas", modulos["contabilidad"].GetProperty("grupo").GetString());
             var transferir = modulos["caja"].GetProperty("acciones").EnumerateArray().Single(x => x.GetProperty("clave").GetString() == "transferir");
             Assert.Equal("usaCuentasCaja", transferir.GetProperty("requiereFlagSucursal").GetString());
             Assert.Equal("caja.crear", transferir.GetProperty("heredaDe").GetString());
