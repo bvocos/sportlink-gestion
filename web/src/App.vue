@@ -34,7 +34,7 @@ import { http } from './shared/api/httpClient'
 import DolarBlueWidget from './shared/components/DolarBlueWidget.vue'
 import Select from 'primevue/select'
 import { branchContext } from './branchContext'
-import { usaImportacionesActivas, usaPedidosActivos } from './sucursalConfig'
+import { usaContabilidadActiva, usaImportacionesActivas, usaPedidosActivos } from './sucursalConfig'
 import { registerConfirmHandler, registerToastHandler } from '@/shared/feedbackBridge'
 
 const confirm = useConfirm()
@@ -42,11 +42,15 @@ const toast = useToast()
 registerConfirmHandler((options) => confirm.require(options))
 registerToastHandler((options) => toast.add(options))
 
-type NavItem = { to: string; label: string; icon: AppIconClass; permission?: string; admin?: boolean }
+type NavItem = { to: string; label: string; icon: AppIconClass; permission?: string; action?: string; admin?: boolean }
 type NavGroup = { id: string; label: string; items: NavItem[] }
 
 const faStock: AppIconClass = 'fa-solid fa-boxes-stacked'
 const faPedidos: AppIconClass = 'fa-solid fa-dolly'
+const faFlujo: AppIconClass = 'fa-solid fa-chart-line'
+const faPartidas: AppIconClass = 'fa-solid fa-list-check'
+const faFormulas: AppIconClass = 'fa-solid fa-square-root-variable'
+const faSliders: AppIconClass = 'fa-solid fa-sliders'
 
 const open = ref(false)
 const collapsed = ref(localStorage.getItem('sidebar-collapsed') === 'true')
@@ -92,6 +96,16 @@ const allGroups: NavGroup[] = [
     ],
   },
   {
+    id: 'contabilidad',
+    label: 'Contabilidad',
+    items: [
+      { to: '/contabilidad/flujo', label: 'Flujo diario', icon: faFlujo, permission: 'contabilidad' },
+      { to: '/contabilidad/partidas', label: 'Partidas', icon: faPartidas, permission: 'contabilidad' },
+      { to: '/contabilidad/formulas', label: 'Fórmulas y enlaces', icon: faFormulas, permission: 'contabilidad' },
+      { to: '/contabilidad/configuracion', label: 'Configuración', icon: faSliders, permission: 'contabilidad', action: 'configurar' },
+    ],
+  },
+  {
     id: 'sistema',
     label: 'Sistema',
     items: [
@@ -108,9 +122,10 @@ const groups = computed(() => allGroups
     ...group,
     items: group.items.filter(item => item.to !== '/importaciones' ||
       usaImportacionesActivas(branchContext.state.active, auth.state.user)).filter(item => item.to !== '/pedidos' ||
-      usaPedidosActivos(branchContext.state.active, auth.state.user)).filter(item => item.admin
+      usaPedidosActivos(branchContext.state.active, auth.state.user)).filter(item => !item.to.startsWith('/contabilidad') ||
+      usaContabilidadActiva(branchContext.state.active, auth.state.user)).filter(item => item.admin
       ? auth.state.user?.rol === 'Administrador'
-      : !item.permission || auth.can(item.permission)),
+      : !item.permission || auth.can(item.permission, item.action ?? 'ver')),
   }))
   .filter(group => group.items.length))
 

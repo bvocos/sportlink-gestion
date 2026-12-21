@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory, type RouteLocationNormalized } from 'vue-router'
 import { auth } from './auth'
 import { branchContext } from './branchContext'
-import { usaImportacionesActivas, usaPedidosActivos } from './sucursalConfig'
+import { usaContabilidadActiva, usaImportacionesActivas, usaPedidosActivos } from './sucursalConfig'
 
 const permissionRoutes: Record<string, string> = {
   dashboard: '/',
@@ -16,6 +16,7 @@ const permissionRoutes: Record<string, string> = {
   pedidos: '/pedidos',
   gastos: '/gastos',
   rentabilidad: '/rentabilidad',
+  contabilidad: '/contabilidad/flujo',
   administracion: '/admin'
 }
 
@@ -45,6 +46,11 @@ const routes = [
   { path: '/caja', component: () => import('./views/CajaView.vue'), meta: { permission: 'caja', title: 'Caja' } },
   { path: '/gastos', component: () => import('./views/GastosView.vue'), meta: { permission: 'gastos', title: 'Gastos' } },
   { path: '/rentabilidad', component: () => import('./views/RentabilidadView.vue'), meta: { permission: 'rentabilidad', title: 'Rentabilidad' } },
+  { path: '/contabilidad', redirect: '/contabilidad/flujo' },
+  { path: '/contabilidad/flujo', component: () => import('./views/contabilidad/FlujoDiarioView.vue'), meta: { permission: 'contabilidad', title: 'Flujo diario' } },
+  { path: '/contabilidad/partidas', component: () => import('./views/contabilidad/PartidasView.vue'), meta: { permission: 'contabilidad', title: 'Partidas' } },
+  { path: '/contabilidad/formulas', component: () => import('./views/contabilidad/FormulasView.vue'), meta: { permission: 'contabilidad', title: 'Fórmulas y enlaces' } },
+  { path: '/contabilidad/configuracion', component: () => import('./views/contabilidad/ConfiguracionContabilidadView.vue'), meta: { permission: 'contabilidad', action: 'configurar', title: 'Configuración de contabilidad' } },
   { path: '/admin', component: () => import('./views/AdminView.vue'), meta: { permission: 'administracion', title: 'Productos' } },
   { path: '/usuarios', component: () => import('./views/UsuariosView.vue'), meta: { admin: true, title: 'Usuarios' } },
   { path: '/sucursales', component: () => import('./views/SucursalesView.vue'), meta: { admin: true, title: 'Sucursales' } },
@@ -55,6 +61,7 @@ const routes = [
 function moduloDisponible(modulo: string) {
   if (modulo === 'importaciones') return usaImportacionesActivas(branchContext.state.active, auth.state.user)
   if (modulo === 'pedidos') return usaPedidosActivos(branchContext.state.active, auth.state.user)
+  if (modulo === 'contabilidad') return usaContabilidadActiva(branchContext.state.active, auth.state.user)
   return true
 }
 
@@ -91,6 +98,9 @@ function destino(to: RouteLocationNormalized) {
     return landingPage()
   if (to.path.startsWith('/pedidos') &&
       !usaPedidosActivos(branchContext.state.active, auth.state.user))
+    return landingPage()
+  if (to.path.startsWith('/contabilidad') &&
+      !usaContabilidadActiva(branchContext.state.active, auth.state.user))
     return landingPage()
 
   const permission = to.meta.permission as string | undefined

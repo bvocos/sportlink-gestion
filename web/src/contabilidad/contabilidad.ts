@@ -1,0 +1,257 @@
+/**
+ * Contabilidad (Fase 1): lógica pura de la pantalla. Las fórmulas se explican una sola vez en el backend
+ * (FormulasContables) y llegan por /api/contabilidad/formulas; acá solo se buscan, se agrupan y se formatean.
+ */
+
+export type Moneda = 'ARS' | 'USD'
+export type EstadoCaja = 'Ok' | 'Minimo' | 'SinCaja'
+export type Tramo = 'Real' | 'Hoy' | 'Previsto'
+export type Sentido = 'Ingreso' | 'Egreso' | 'Mixto'
+
+export const RUBROS = [
+  'Financiamiento', 'CobroVenta', 'VentaProyectada',
+  'GastoImportacion', 'SalidaBancaria', 'GastoOperativo', 'Impuesto', 'OtroEgreso',
+] as const
+export type Rubro = (typeof RUBROS)[number]
+
+export const ETIQUETAS_RUBRO: Record<Rubro, string> = {
+  Financiamiento: 'Financiamiento',
+  CobroVenta: 'Cobros de ventas',
+  VentaProyectada: 'Ventas proyectadas',
+  GastoImportacion: 'Gastos de importación',
+  SalidaBancaria: 'Salidas bancarias',
+  GastoOperativo: 'Gastos operativos',
+  Impuesto: 'Impuestos',
+  OtroEgreso: 'Otros egresos',
+}
+
+export const ESTADOS_PARTIDA = ['Pendiente', 'Vencida', 'Realizada', 'Anulada'] as const
+
+export interface FormulaContable {
+  id: string
+  nombre: string
+  explicacion: string
+  expresion: string
+  fuentes: string
+  ejemplo: string
+  equivalentePlanilla: string
+  diferenciaConPlanilla?: string | null
+  deApoyo: boolean
+}
+
+export interface ColumnaMeta {
+  clave: string
+  etiqueta: string
+  grupo: string
+  formulaId: string
+  sentido?: Sentido | null
+  soloConProyectadas: boolean
+  soloReal: boolean
+}
+
+export interface EnlaceContable {
+  columna: string
+  etiqueta: string
+  tramo: string
+  fuente: string
+  filtro: string
+  formulaId: string
+  equivalentePlanilla: string
+}
+
+export interface Celda { importe: number; ids: string[] }
+
+export interface MonedaDia {
+  columnas: Record<string, Celda>
+  totalIngresosConfirmados: number
+  totalEgresos: number
+  netoDia: number
+  saldoFinal: number
+  saldoConProyectadas: number
+  estado: EstadoCaja
+  estadoConProyectadas: EstadoCaja
+}
+
+export interface FilaFlujo {
+  fecha: string
+  esHoy: boolean
+  esReal: boolean
+  tramo: Tramo
+  ars: MonedaDia
+  usd: MonedaDia
+}
+
+export interface ResumenMoneda {
+  saldoInicial: number
+  saldoHoy: number | null
+  saldoMinimo: number | null
+  fechaSaldoMinimo: string | null
+  diasSinCaja: number
+  vencido: { cantidad: number; ingresos: number; egresos: number }
+  proximos7Dias: { ingresos: number; egresos: number; proyectadas: number }
+  minimo: number | null
+}
+
+export interface FlujoResponse {
+  desde: string
+  hasta: string
+  hoy: string
+  incluirVencidosEnHoy: boolean
+  columnas: ColumnaMeta[]
+  indicadores: { clave: string; etiqueta: string; formulaId: string }[]
+  resumen: { ars: ResumenMoneda; usd: ResumenMoneda }
+  gastosRegistrados: { importe: number; cantidad: number; formulaId: string; leyenda: string }
+  filas: FilaFlujo[]
+}
+
+const formatters: Record<Moneda, Intl.NumberFormat> = {
+  ARS: new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  USD: new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+}
+
+/** Formato AR con símbolo de la moneda: "$ 340.000,00" o "US$ 1.087,40". */
+export function formatMoneda(valor: number | null | undefined, moneda: Moneda) {
+  if (valor == null || Number.isNaN(Number(valor))) return '—'
+  const n = Number(valor)
+  const texto = formatters[moneda].format(Math.abs(n))
+  return `${n < 0 ? '−' : ''}${moneda === 'USD' ? 'US$' : '$'} ${texto}`
+}
+
+/** Celdas del flujo: vacío si es cero, para que se lea lo que importa. */
+export function formatCelda(valor: number | null | undefined, moneda: Moneda) {
+  return !valor ? '' : formatMoneda(valor, moneda)
+}
+
+/** "2026-12-15" → "15/12/2026". */
+export function formatFecha(iso: string | null | undefined) {
+  if (!iso) return '—'
+  const [y, m, d] = iso.slice(0, 10).split('-')
+  return `${d}/${m}/${y}`
+}
+
+const DIAS = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb']
+/** "2026-12-15" → "mar 15/12". */
+export function formatDia(iso: string) {
+  const [y, m, d] = iso.split('-').map(Number)
+  const dia = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay()
+  return `${DIAS[dia]} ${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`
+}
+
+export function etiquetaEstado(estado: EstadoCaja) {
+  return estado === 'SinCaja' ? 'SIN CAJA' : estado === 'Minimo' ? 'MÍNIMO' : 'OK'
+}
+
+/** Severidad de PrimeVue Tag para el estado de caja. */
+export function severidadEstado(estado: EstadoCaja): 'danger' | 'warn' | 'success' {
+  return estado === 'SinCaja' ? 'danger' : estado === 'Minimo' ? 'warn' : 'success'
+}
+
+export function claseFila(fila: Pick<FilaFlujo, 'tramo'>) {
+  return fila.tramo === 'Real' ? 'flujo-fila-real' : fila.tramo === 'Hoy' ? 'flujo-fila-hoy' : 'flujo-fila-previsto'
+}
+
+export function etiquetaTramo(tramo: Tramo) {
+  return tramo === 'Real' ? 'Real (Caja)' : tramo === 'Hoy' ? 'Hoy: real + previsto' : 'Previsto'
+}
+
+/** Columnas de rubro (y de Caja) agrupadas para el encabezado, en el orden del backend. */
+export function columnasDeRubro(columnas: ColumnaMeta[]) {
+  return columnas.filter(c => c.sentido != null)
+}
+
+export function agruparColumnas(columnas: ColumnaMeta[]) {
+  const grupos: { grupo: string; columnas: ColumnaMeta[] }[] = []
+  for (const c of columnasDeRubro(columnas)) {
+    const g = grupos.find(x => x.grupo === c.grupo)
+    if (g) g.columnas.push(c)
+    else grupos.push({ grupo: c.grupo, columnas: [c] })
+  }
+  return grupos
+}
+
+/** Columnas con algún importe en el rango (en cualquier moneda). Con todas vacías, la tabla queda más angosta. */
+export function columnasConDatos(columnas: ColumnaMeta[], filas: FilaFlujo[]) {
+  return columnasDeRubro(columnas).filter(c => filas.some(f => (f.ars.columnas[c.clave]?.importe ?? 0) !== 0 || (f.usd.columnas[c.clave]?.importe ?? 0) !== 0))
+}
+
+export function formulaDe(formulas: FormulaContable[], id: string | null | undefined) {
+  return formulas.find(f => f.id === id) ?? null
+}
+
+export function formulaDeColumna(formulas: FormulaContable[], columnas: ColumnaMeta[], clave: string) {
+  return formulaDe(formulas, columnas.find(c => c.clave === clave)?.formulaId)
+}
+
+/** Buscador de la página "Fórmulas y enlaces": por id, nombre, explicación, expresión, fuentes o planilla. */
+export function filtrarFormulas(formulas: FormulaContable[], texto: string) {
+  const q = normalizar(texto)
+  if (!q) return formulas
+  return formulas.filter(f => normalizar([f.id, f.nombre, f.explicacion, f.expresion, f.fuentes, f.equivalentePlanilla, f.diferenciaConPlanilla ?? ''].join(' ')).includes(q))
+}
+
+export function filtrarEnlaces(enlaces: EnlaceContable[], texto: string) {
+  const q = normalizar(texto)
+  if (!q) return enlaces
+  return enlaces.filter(e => normalizar([e.etiqueta, e.columna, e.fuente, e.filtro, e.tramo, e.formulaId, e.equivalentePlanilla].join(' ')).includes(q))
+}
+
+function normalizar(texto: string) {
+  return texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+}
+
+export function tipoDeRubro(rubro: Rubro | null | undefined): 'Ingreso' | 'Egreso' | null {
+  if (!rubro) return null
+  return rubro === 'Financiamiento' || rubro === 'CobroVenta' || rubro === 'VentaProyectada' ? 'Ingreso' : 'Egreso'
+}
+
+/** Rango por defecto del flujo: primer día del mes de hoy hasta hoy + 180 días. */
+export function rangoPorDefecto(hoyIso: string) {
+  const [y, m, d] = hoyIso.split('-').map(Number)
+  const hasta = new Date(Date.UTC(y!, m! - 1, d! + 180))
+  return { desde: `${y}-${String(m).padStart(2, '0')}-01`, hasta: hasta.toISOString().slice(0, 10) }
+}
+
+export interface PartidaForm {
+  rubro: Rubro | null
+  fecha: string
+  concepto: string
+  moneda: Moneda
+  importe: number | null
+  cotizacion: number | null
+  detalle: string
+  nota: string
+}
+
+/** Validación del diálogo de partida (el backend valida igual). */
+export function validarPartida(form: PartidaForm): Record<string, string> {
+  const e: Record<string, string> = {}
+  if (!form.rubro) e.rubro = 'Elegí un rubro.'
+  if (!form.fecha) e.fecha = 'Ingresá la fecha prevista.'
+  if (!form.concepto.trim()) e.concepto = 'El concepto es obligatorio.'
+  else if (form.concepto.trim().length > 200) e.concepto = 'El concepto no puede superar 200 caracteres.'
+  if (!(form.importe && form.importe > 0)) e.importe = 'El importe debe ser mayor que cero.'
+  if (form.cotizacion != null && !(form.cotizacion > 0)) e.cotizacion = 'La cotización debe ser mayor que cero.'
+  if (form.detalle.length > 500) e.detalle = 'El detalle no puede superar 500 caracteres.'
+  if (form.nota.length > 1000) e.nota = 'La nota no puede superar 1000 caracteres.'
+  return e
+}
+
+/** Equivalente USD informativo (F-01): solo para pesos con cotización. */
+export function equivalenteUsd(importe: number | null, moneda: Moneda, cotizacion: number | null) {
+  if (!importe) return null
+  if (moneda === 'USD') return Math.round(importe * 100) / 100
+  return cotizacion && cotizacion > 0 ? Math.round((importe / cotizacion) * 100) / 100 : null
+}
+
+/** Estado visible de una partida: "Vencida" es una Pendiente con fecha anterior a hoy (no se guarda). */
+export function estadoVisible(p: { estado: string; vencida?: boolean }) {
+  return p.vencida ? 'Vencida' : p.estado
+}
+
+export function severidadPartida(estado: string): 'info' | 'danger' | 'success' | 'secondary' {
+  return estado === 'Vencida' ? 'danger' : estado === 'Realizada' ? 'success' : estado === 'Anulada' ? 'secondary' : 'info'
+}
+
+export function etiquetaOrigen(origen: string) {
+  return origen === 'MovimientoCaja' ? 'Movimiento de Caja' : origen === 'Cuota' ? 'Cuota' : 'Partida'
+}
