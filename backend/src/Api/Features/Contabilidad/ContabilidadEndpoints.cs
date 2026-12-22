@@ -12,12 +12,17 @@ namespace Api.Features.Contabilidad;
 /// <summary>Rubro y Moneda llegan como texto para responder 400 con el campo exacto si el valor no existe.</summary>
 public record PartidaRequest(string? Rubro, DateOnly? Fecha, string? Concepto, string? Detalle, string? Nota,
     string? Moneda, decimal Importe, decimal? Cotizacion,
-    Guid? VentaId = null, Guid? CuotaId = null, Guid? ImportacionId = null, Guid? ClienteId = null)
+    Guid? VentaId = null, Guid? CuotaId = null, Guid? ImportacionId = null, Guid? ClienteId = null,
+    decimal? ImporteVenta = null, decimal? Comision = null)
 {
     public RubroPartida? RubroValor => Enum.TryParse<RubroPartida>(Rubro, true, out var r) && Enum.IsDefined(r) && !int.TryParse(Rubro, out _) ? r : null;
-    public MonedaCaja? MonedaValor => Enum.TryParse<MonedaCaja>(Moneda, true, out var m) && Enum.IsDefined(m) && !int.TryParse(Moneda, out _) ? m : null;
+    public MonedaCaja? MonedaValor => ContabilidadEndpoints.MonedaDe(Moneda);
 }
-public record ConciliarRequest(Guid MovimientoCajaId);
+/// <param name="PermitirDiferencia">Conciliar aunque el importe del movimiento no coincida: la diferencia queda en la nota y en la auditoría.</param>
+public record ConciliarRequest(Guid MovimientoCajaId, bool PermitirDiferencia = false);
+/// <summary>Cambio de moneda (F-22): lo que sale en una moneda y lo que entra en la otra, el mismo día.</summary>
+public record CambioMonedaRequest(DateOnly? Fecha, string? Concepto, string? Nota, string? MonedaSale, decimal ImporteSale, string? MonedaEntra, decimal ImporteEntra);
+public record UnirCambioRequest(IReadOnlyList<Guid>? PartidaIds);
 public record ContabilidadConfigRequest(decimal? MinimoCajaArs, decimal? MinimoCajaUsd);
 
 /// <summary>
@@ -44,6 +49,8 @@ public static class ContabilidadEndpoints
         g.MapGet("/partidas/export", Exportar).RequirePermiso("contabilidad", "exportar");
         g.MapGet("/partidas/{id:guid}", GetPartida).RequirePermiso("contabilidad", "ver");
         g.MapPost("/partidas", CrearPartida).RequirePermiso("contabilidad", "crear");
+        g.MapPost("/partidas/cambio-moneda", CrearCambio).RequirePermiso("contabilidad", "crear");
+        g.MapPost("/partidas/unir-cambio", UnirCambio).RequirePermiso("contabilidad", "editar");
         g.MapPut("/partidas/{id:guid}", EditarPartida).RequirePermiso("contabilidad", "editar");
         g.MapPost("/partidas/{id:guid}/anular", AnularPartida).RequirePermiso("contabilidad", "editar");
         g.MapDelete("/partidas/{id:guid}", EliminarPartida).RequirePermiso("contabilidad", "eliminar");
@@ -66,6 +73,26 @@ public static class ContabilidadEndpoints
 
     private static IResult Invalido(string campo, string mensaje) =>
         Results.ValidationProblem(new Dictionary<string, string[]> { [campo] = [mensaje] });
+
+    public static MonedaCaja? MonedaDe(string? texto) =>
+        Enum.TryParse<MonedaCaja>(texto, true, out var m) && Enum.IsDefined(m) && !int.TryParse(texto, out _) ? m : null;
+
+    public const string NoSeCargaPataSuelta = "Un cambio de moneda se carga con \"Cambio de moneda\" (las dos patas juntas) o uniendo dos partidas existentes.";
+    public const string NoSeEditaImporteCambio = "En una pata de cambio de moneda no se cambian el importe ni la moneda (definen la cotización del cambio). Anulá el cambio y cargalo de nuevo.";
+    public const string NoSeCambiaRubroCambio = "Una partida no entra ni sale del rubro Cambio de moneda editándola: usá \"Cambio de moneda\" o \"Unir como cambio\".";
+
+    /// <summary>Registro explícito en la auditoría para acciones que no son un simple cambio de campos.</summary>
+    private static void Auditar(AppDbContext db, ClaimsPrincipal user, string accion, string entidadId, object detalle)
+    {
+        db.RegistrosAuditoria.Add(new RegistroAuditoria
+        {
+            SucursalId = user.SucursalId(), FechaHora = DateTimeOffset.UtcNow,
+            UsuarioId = Guid.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null,
+            Usuario = user.FindFirstValue("usuario") ?? user.Identity?.Name ?? "sistema",
+            Modulo = "Contabilidad", Accion = accion, Entidad = "Partida", EntidadId = entidadId,
+            DetalleJson = System.Text.Json.JsonSerializer.Serialize(detalle)
+        });
+    }
 
     // ── Flujo ─────────────────────────────────────────────────────────────────
 
@@ -120,7 +147,12 @@ public static class ContabilidadEndpoints
         enlaces = FormulasContables.Enlaces,
         columnas = FormulasContables.Columnas,
         indicadores = FormulasContables.Indicadores,
-        rubros = Enum.GetValues<RubroPartida>().Select(r => new { clave = r.ToString(), etiqueta = PartidaRules.Etiqueta(r), tipo = PartidaRules.TipoDe(r).ToString() })
+        // Cambio de moneda no fija el tipo (cada pata guarda el suyo) ni se carga como partida suelta.
+        rubros = Enum.GetValues<RubroPartida>().Select(r => new
+        {
+            clave = r.ToString(), etiqueta = PartidaRules.Etiqueta(r), tipo = PartidaRules.TipoFijo(r)?.ToString() ?? "Mixto",
+            cargable = r != RubroPartida.CambioMoneda, admiteComision = PartidaRules.AdmiteComision(r)
+        })
     });
 
     // ── Partidas ──────────────────────────────────────────────────────────────
@@ -130,7 +162,8 @@ public static class ContabilidadEndpoints
         p.Id, p.Rubro, rubroEtiqueta = PartidaRules.Etiqueta(p.Rubro), p.Tipo, p.Fecha, p.Concepto, p.Detalle, p.Nota,
         p.Moneda, p.Importe, p.Cotizacion, p.ImporteUsd, p.Estado,
         vencida = PartidaRules.EstaVencida(p.Estado, p.MovimientoCajaId, p.Fecha, hoy),
-        p.MovimientoCajaId, p.FechaReal, p.VentaId, p.CuotaId, p.ImportacionId, p.ClienteId, p.ExternalKey, p.CreatedAt, p.UpdatedAt
+        p.MovimientoCajaId, p.FechaReal, p.VentaId, p.CuotaId, p.ImportacionId, p.ClienteId, p.ExternalKey, p.CreatedAt, p.UpdatedAt,
+        p.ImporteVenta, p.Comision, p.GrupoCambioId
     };
 
     private static IQueryable<Partida> Filtrar(IQueryable<Partida> q, DateOnly hoy, RubroPartida? rubro, string? estado,
@@ -180,12 +213,14 @@ public static class ContabilidadEndpoints
             egresos = totales.Where(x => x.Moneda == m && x.Tipo == TipoPartida.Egreso).Sum(x => x.Importe),
             cantidad = totales.Where(x => x.Moneda == m).Sum(x => x.Cantidad)
         };
+        // F-21: comisiones del filtro (en USD, informativas), sin anuladas.
+        var comisiones = await q.Where(x => x.Estado != EstadoPartida.Anulada && x.Comision != null).SumAsync(x => x.Comision ?? 0, ct);
         var items = await Ordenar(q, orden, desc).Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
         return Results.Ok(new
         {
             items = items.Select(x => PartidaDto(x, hoy)), total, page, pageSize,
             totalPages = (int)Math.Ceiling(total / (double)pageSize),
-            totales = new { ars = Totales(MonedaCaja.ARS), usd = Totales(MonedaCaja.USD) }
+            totales = new { ars = Totales(MonedaCaja.ARS), usd = Totales(MonedaCaja.USD), comisionesUsd = comisiones }
         });
     }
 
@@ -209,6 +244,8 @@ public static class ContabilidadEndpoints
         if (r.Importe <= 0) e["importe"] = ["El importe debe ser mayor que cero."];
         else if (r.Importe > 999_999_999_999m) e["importe"] = ["El importe es demasiado grande."];
         if (r.Cotizacion is <= 0) e["cotizacion"] = ["La cotización debe ser mayor que cero."];
+        foreach (var (campo, mensaje) in PartidaRules.ValidarComision(r.RubroValor, r.ImporteVenta, r.Comision)) e[campo] = [mensaje];
+        if (r.ImporteVenta > 999_999_999_999m) e["importeVenta"] = ["El importe de venta es demasiado grande."];
         return e;
     }
 
@@ -227,17 +264,23 @@ public static class ContabilidadEndpoints
 
     private static void Aplicar(Partida p, PartidaRequest r, bool importeYMoneda)
     {
-        p.Rubro = r.RubroValor!.Value; p.Tipo = PartidaRules.TipoDe(p.Rubro);
+        p.Rubro = r.RubroValor!.Value;
+        // Una pata de cambio de moneda conserva su tipo y su cotización (definidos por el cambio).
+        var esCambio = p.Rubro == RubroPartida.CambioMoneda;
+        if (!esCambio) p.Tipo = PartidaRules.TipoDe(p.Rubro);
         p.Fecha = r.Fecha!.Value; p.Concepto = r.Concepto!.Trim(); p.Detalle = Limpio(r.Detalle); p.Nota = Limpio(r.Nota);
-        if (importeYMoneda) { p.Moneda = r.MonedaValor!.Value; p.Importe = PartidaRules.Redondear(r.Importe); }
-        p.Cotizacion = r.Cotizacion;
+        if (importeYMoneda && !esCambio) { p.Moneda = r.MonedaValor!.Value; p.Importe = PartidaRules.Redondear(r.Importe); }
+        if (!esCambio) p.Cotizacion = r.Cotizacion;
         p.ImporteUsd = PartidaRules.ImporteUsd(p.Importe, p.Moneda, p.Cotizacion);
         p.VentaId = r.VentaId; p.CuotaId = r.CuotaId; p.ImportacionId = r.ImportacionId; p.ClienteId = r.ClienteId;
+        p.ImporteVenta = r.ImporteVenta is { } v ? PartidaRules.Redondear(v) : null;
+        p.Comision = r.Comision is { } c ? PartidaRules.Redondear(c) : null;
     }
 
     private static async Task<IResult> CrearPartida(PartidaRequest r, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
     {
         var e = Validar(r); if (e.Count > 0) return Results.ValidationProblem(e);
+        if (r.RubroValor == RubroPartida.CambioMoneda) return Invalido("rubro", NoSeCargaPataSuelta);
         e = await ValidarVinculos(r, user, db, ct); if (e.Count > 0) return Results.ValidationProblem(e);
         var p = new Partida { SucursalId = user.SucursalId()!.Value, Estado = EstadoPartida.Pendiente };
         Aplicar(p, r, importeYMoneda: true);
@@ -252,11 +295,15 @@ public static class ContabilidadEndpoints
         var p = await db.Partidas.WhereVisibleParaUsuario(user).SingleOrDefaultAsync(x => x.Id == id, ct);
         if (p is null) return Results.NotFound();
         if (p.Estado == EstadoPartida.Anulada) return Results.Conflict(new { message = NoSeEditaAnulada });
+        if ((p.Rubro == RubroPartida.CambioMoneda) != (r.RubroValor == RubroPartida.CambioMoneda))
+            return Results.Conflict(new { message = NoSeCambiaRubroCambio });
+        if (p.Rubro == RubroPartida.CambioMoneda && (r.MonedaValor != p.Moneda || PartidaRules.Redondear(r.Importe) != p.Importe))
+            return Results.Conflict(new { message = NoSeEditaImporteCambio });
         var conciliada = p.Estado == EstadoPartida.Realizada && p.MovimientoCajaId is not null;
         if (conciliada && (r.MonedaValor != p.Moneda || PartidaRules.Redondear(r.Importe) != p.Importe))
             return Results.Conflict(new { message = NoSeEditaRealizada });
         // Conciliada: el rubro solo puede cambiar dentro del mismo tipo (el movimiento es un ingreso o un retiro).
-        if (conciliada && PartidaRules.TipoDe(r.RubroValor!.Value) != p.Tipo)
+        if (conciliada && p.Rubro != RubroPartida.CambioMoneda && PartidaRules.TipoDe(r.RubroValor!.Value) != p.Tipo)
             return Results.Conflict(new { message = "La partida está conciliada: el rubro nuevo tiene que ser del mismo tipo (ingreso o egreso)." });
         e = await ValidarVinculos(r, user, db, ct); if (e.Count > 0) return Results.ValidationProblem(e);
         Aplicar(p, r, importeYMoneda: !conciliada);
@@ -287,26 +334,92 @@ public static class ContabilidadEndpoints
         return Results.NoContent();
     }
 
+    // ── Cambio de moneda (F-22) ───────────────────────────────────────────────
+
+    private static async Task<IResult> CrearCambio(CambioMonedaRequest r, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+    {
+        var e = new Dictionary<string, string[]>();
+        if (r.Fecha is null || r.Fecha.Value.Year is < 2000 or > 2100) e["fecha"] = ["Ingresá una fecha válida."];
+        var concepto = Limpio(r.Concepto) ?? CambioMonedaRules.ConceptoPorDefecto;
+        if (concepto.Length > PartidaRules.MaxConcepto) e["concepto"] = [$"El concepto no puede superar {PartidaRules.MaxConcepto} caracteres."];
+        if (r.Nota?.Trim().Length > PartidaRules.MaxNota) e["nota"] = [$"La nota no puede superar {PartidaRules.MaxNota} caracteres."];
+        var monedaSale = MonedaDe(r.MonedaSale); var monedaEntra = MonedaDe(r.MonedaEntra);
+        var calculo = CambioMonedaRules.Calcular(monedaSale, r.ImporteSale, monedaEntra, r.ImporteEntra);
+        foreach (var (campo, mensaje) in calculo.Errores) e[campo] = [mensaje];
+        if (e.Count > 0) return Results.ValidationProblem(e);
+
+        var grupo = Guid.NewGuid();
+        var sucursalId = user.SucursalId()!.Value;
+        Partida Pata(TipoPartida tipo, MonedaCaja moneda, decimal importe) => new()
+        {
+            SucursalId = sucursalId, Rubro = RubroPartida.CambioMoneda, Tipo = tipo, Fecha = r.Fecha!.Value, Concepto = concepto,
+            Detalle = tipo == TipoPartida.Egreso ? $"Sale {moneda}" : $"Entra {moneda}", Nota = Limpio(r.Nota),
+            Moneda = moneda, Importe = importe, Cotizacion = calculo.Cotizacion,
+            ImporteUsd = PartidaRules.ImporteUsd(importe, moneda, calculo.Cotizacion), Estado = EstadoPartida.Pendiente, GrupoCambioId = grupo
+        };
+        var sale = Pata(TipoPartida.Egreso, monedaSale!.Value, r.ImporteSale);
+        var entra = Pata(TipoPartida.Ingreso, monedaEntra!.Value, r.ImporteEntra);
+        db.Partidas.AddRange(sale, entra); // un solo SaveChanges: las dos patas o ninguna
+        await db.SaveChangesAsync(ct);
+        var hoy = FechaArgentina.Hoy();
+        return Results.Created($"/api/contabilidad/partidas/{sale.Id}",
+            new { grupoCambioId = grupo, cotizacion = calculo.Cotizacion, sale = PartidaDto(sale, hoy), entra = PartidaDto(entra, hoy) });
+    }
+
+    /// <summary>Une dos partidas pendientes (monedas distintas, sentidos opuestos) como las dos patas de un cambio.</summary>
+    private static async Task<IResult> UnirCambio(UnirCambioRequest r, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+    {
+        var ids = r.PartidaIds ?? [];
+        if (ids.Count != 2) return Invalido("partidaIds", "Elegí exactamente dos partidas.");
+        var partidas = await db.Partidas.WhereVisibleParaUsuario(user).Where(x => ids.Contains(x.Id)).ToListAsync(ct);
+        if (partidas.Count != 2) return ids[0] == ids[1] ? Invalido("partidaIds", "Elegí dos partidas distintas.") : Results.NotFound();
+        if (CambioMonedaRules.ValidarUnion(partidas[0], partidas[1]) is { } error) return Results.Conflict(new { message = error });
+        var ars = partidas.Single(x => x.Moneda == MonedaCaja.ARS); var usd = partidas.Single(x => x.Moneda == MonedaCaja.USD);
+        var cotizacion = CambioMonedaRules.Cotizacion(ars.Importe, usd.Importe);
+        var grupo = Guid.NewGuid();
+        var antes = partidas.Select(x => new { x.Id, rubro = x.Rubro.ToString(), x.Cotizacion }).ToList();
+        foreach (var p in partidas)
+        {
+            p.Rubro = RubroPartida.CambioMoneda; p.GrupoCambioId = grupo; p.Cotizacion = cotizacion; // el tipo se conserva
+            p.ImporteUsd = PartidaRules.ImporteUsd(p.Importe, p.Moneda, cotizacion);
+            p.ImporteVenta = null; p.Comision = null;
+        }
+        Auditar(db, user, "Unir como cambio de moneda", grupo.ToString(), new { grupo, cotizacion, antes });
+        await db.SaveChangesAsync(ct);
+        var hoy = FechaArgentina.Hoy();
+        return Results.Ok(new { grupoCambioId = grupo, cotizacion, partidas = partidas.Select(x => PartidaDto(x, hoy)) });
+    }
+
     // ── Conciliación ──────────────────────────────────────────────────────────
 
-    private static async Task<IResult> Candidatos(Guid id, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+    /// <param name="conDiferencia">true: también movimientos de importe distinto (para "Conciliar con diferencia").</param>
+    private static async Task<IResult> Candidatos(Guid id, ClaimsPrincipal user, AppDbContext db, CancellationToken ct, bool conDiferencia = false)
     {
         var p = await db.Partidas.AsNoTracking().WhereVisibleParaUsuario(user).SingleOrDefaultAsync(x => x.Id == id, ct);
         if (p is null) return Results.NotFound();
         var tipo = PartidaRules.MovimientoCoherente(p.Tipo);
+        var esCambio = p.Rubro == RubroPartida.CambioMoneda;
         var desde = FlujoDiarioService.InicioDia(p.Fecha.AddDays(-PartidaRules.DiasCandidatos));
         var hasta = FlujoDiarioService.InicioDia(p.Fecha.AddDays(PartidaRules.DiasCandidatos + 1));
         var vinculados = db.Partidas.Where(x => x.MovimientoCajaId != null).Select(x => x.MovimientoCajaId);
+        var minimo = p.Importe - PartidaRules.ToleranciaConciliacion; var maximo = p.Importe + PartidaRules.ToleranciaConciliacion;
+        // Una pata de cambio solo con patas de transferencia; el resto, nunca con transferencias (F-15, F-22).
         var candidatos = await db.MovimientosCaja.AsNoTracking().WhereVisibleParaUsuario(user)
-            .Where(m => m.CuentaCaja!.Moneda == p.Moneda && m.Tipo == tipo && m.ImporteMonedaCobro == p.Importe
-                && m.TransferenciaCajaId == null && m.Fecha >= desde && m.Fecha < hasta && !vinculados.Contains(m.Id))
+            .Where(m => m.CuentaCaja!.Moneda == p.Moneda && m.Tipo == tipo
+                && (conDiferencia || m.ImporteMonedaCobro >= minimo && m.ImporteMonedaCobro <= maximo)
+                && (esCambio ? m.TransferenciaCajaId != null : m.TransferenciaCajaId == null)
+                && m.Fecha >= desde && m.Fecha < hasta && !vinculados.Contains(m.Id))
             .Select(m => new { m.Id, m.Fecha, m.Tipo, moneda = m.CuentaCaja!.Moneda, importe = m.ImporteMonedaCobro, m.Concepto,
-                caja = m.CuentaCaja!.Nombre, m.VentaId, m.CuotaId, m.Usuario })
+                caja = m.CuentaCaja!.Nombre, m.VentaId, m.CuotaId, m.Usuario, m.TransferenciaCajaId })
             .ToListAsync(ct);
         return Results.Ok(candidatos
-            .Select(m => new { m.Id, m.Fecha, fechaArgentina = FlujoDiarioService.DiaArgentino(m.Fecha), m.Tipo, m.moneda, m.importe, m.Concepto, m.caja, m.VentaId, m.CuotaId, m.Usuario })
-            .OrderBy(m => Math.Abs(m.fechaArgentina.DayNumber - p.Fecha.DayNumber)).ThenBy(m => m.Fecha));
+            .Select(m => new { m.Id, m.Fecha, fechaArgentina = FlujoDiarioService.DiaArgentino(m.Fecha), m.Tipo, m.moneda, m.importe, m.Concepto, m.caja, m.VentaId, m.CuotaId, m.Usuario,
+                esTransferencia = m.TransferenciaCajaId != null, diferencia = PartidaRules.Redondear(m.importe - p.Importe) })
+            .OrderBy(m => Math.Abs(m.diferencia)).ThenBy(m => Math.Abs(m.fechaArgentina.DayNumber - p.Fecha.DayNumber)).ThenBy(m => m.Fecha));
     }
+
+    public static string ImporteDistinto(MonedaCaja moneda, decimal partida, decimal movimiento) =>
+        $"El importe del movimiento ({moneda} {movimiento.ToString("N2", FormatoArgentina.Cultura)}) no coincide con el de la partida ({moneda} {partida.ToString("N2", FormatoArgentina.Cultura)}). Para conciliar igual usá \"Conciliar con diferencia\".";
 
     private static async Task<IResult> Conciliar(Guid id, ConciliarRequest r, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
     {
@@ -315,12 +428,25 @@ public static class ContabilidadEndpoints
         if (p.Estado == EstadoPartida.Anulada) return Results.Conflict(new { message = "Una partida anulada no se puede conciliar." });
         if (p.MovimientoCajaId is not null) return Results.Conflict(new { message = "La partida ya está conciliada. Desconciliala primero." });
         var m = await db.MovimientosCaja.AsNoTracking().WhereVisibleParaUsuario(user).Where(x => x.Id == r.MovimientoCajaId)
-            .Select(x => new { x.Id, x.Tipo, x.Fecha, x.TransferenciaCajaId, Moneda = x.CuentaCaja!.Moneda }).SingleOrDefaultAsync(ct);
+            .Select(x => new { x.Id, x.Tipo, x.Fecha, x.TransferenciaCajaId, x.ImporteMonedaCobro, Moneda = x.CuentaCaja!.Moneda }).SingleOrDefaultAsync(ct);
         if (m is null) return Invalido("movimientoCajaId", "El movimiento de Caja no existe en esta sucursal.");
-        if (m.TransferenciaCajaId is not null) return Results.Conflict(new { message = "Una transferencia entre cajas no se concilia con una partida." });
         var yaVinculado = await db.Partidas.AnyAsync(x => x.MovimientoCajaId == m.Id && x.Id != p.Id, ct);
-        if (PartidaRules.ValidarConciliacion(p.Tipo, p.Moneda, m.Moneda, m.Tipo, yaVinculado) is { } error)
+        if (PartidaRules.ValidarConciliacion(p.Tipo, p.Moneda, m.Moneda, m.Tipo, yaVinculado,
+                esTransferencia: m.TransferenciaCajaId is not null, esCambioMoneda: p.Rubro == RubroPartida.CambioMoneda) is { } error)
             return Results.Conflict(new { message = error });
+        var conDiferencia = !PartidaRules.ImportesCoinciden(p.Importe, m.ImporteMonedaCobro);
+        if (conDiferencia && !r.PermitirDiferencia) return Results.Conflict(new { message = ImporteDistinto(p.Moneda, p.Importe, m.ImporteMonedaCobro) });
+        if (conDiferencia)
+        {
+            var nota = PartidaRules.NotaDiferencia(p.Moneda, p.Importe, m.ImporteMonedaCobro);
+            var completa = string.IsNullOrWhiteSpace(p.Nota) ? nota : $"{p.Nota}\n{nota}";
+            p.Nota = completa.Length <= PartidaRules.MaxNota ? completa : completa[^PartidaRules.MaxNota..];
+            Auditar(db, user, "Conciliar con diferencia", p.Id.ToString(), new
+            {
+                partidaId = p.Id, movimientoCajaId = m.Id, moneda = p.Moneda.ToString(), importePartida = p.Importe,
+                importeMovimiento = m.ImporteMonedaCobro, diferencia = PartidaRules.Redondear(m.ImporteMonedaCobro - p.Importe)
+            });
+        }
         p.MovimientoCajaId = m.Id; p.FechaReal = FlujoDiarioService.DiaArgentino(m.Fecha); p.Estado = EstadoPartida.Realizada;
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateException)
@@ -385,20 +511,23 @@ public static class ContabilidadEndpoints
         return Results.File(Csv(items, hoy), "text/csv; charset=utf-8", $"partidas-{hoy:yyyy-MM-dd}.csv");
     }
 
-    /// <summary>CSV en formato argentino: separador ";", decimales con coma, fechas dd/MM/aaaa, UTF-8 con BOM (Excel).</summary>
+    /// <summary>
+    /// CSV en formato argentino: separador ";", decimales con coma, fechas dd/MM/aaaa, UTF-8 con BOM (Excel). Las celdas
+    /// de texto se neutralizan (=, +, -, @ al principio) con la misma función que el CSV del importador.
+    /// </summary>
     internal static byte[] Csv(IEnumerable<Partida> partidas, DateOnly hoy)
     {
         var ar = FormatoArgentina.Cultura;
-        static string Celda(string? v) => v is null ? "" : $"\"{v.Replace("\"", "\"\"")}\"";
         string Num(decimal? v, string formato = "N2") => v is null ? "" : v.Value.ToString(formato, ar);
         static string Fecha(DateOnly? f) => f?.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) ?? "";
         var sb = new StringBuilder();
-        sb.Append("Fecha;Rubro;Tipo;Concepto;Detalle;Moneda;Importe;Cotización;Equivalente USD;Estado;Fecha real;Nota\r\n");
+        sb.Append("Fecha;Rubro;Tipo;Concepto;Detalle;Moneda;Importe;Cotización;Equivalente USD;Estado;Fecha real;Nota;Importe de venta (USD);Comisión (USD)\r\n");
         foreach (var p in partidas)
         {
             var estado = PartidaRules.EstaVencida(p.Estado, p.MovimientoCajaId, p.Fecha, hoy) ? "Vencida" : p.Estado.ToString();
-            sb.Append(string.Join(';', Fecha(p.Fecha), Celda(PartidaRules.Etiqueta(p.Rubro)), p.Tipo, Celda(p.Concepto), Celda(p.Detalle),
-                p.Moneda, Num(p.Importe), Num(p.Cotizacion, "N4"), Num(p.ImporteUsd), estado, Fecha(p.FechaReal), Celda(p.Nota)));
+            sb.Append(string.Join(';', Fecha(p.Fecha), CsvSeguro.Texto(PartidaRules.Etiqueta(p.Rubro)), p.Tipo, CsvSeguro.Texto(p.Concepto), CsvSeguro.Texto(p.Detalle),
+                p.Moneda, Num(p.Importe), Num(p.Cotizacion, "N4"), Num(p.ImporteUsd), estado, Fecha(p.FechaReal), CsvSeguro.Texto(p.Nota),
+                Num(p.ImporteVenta), Num(p.Comision)));
             sb.Append("\r\n");
         }
         return [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes(sb.ToString())];
