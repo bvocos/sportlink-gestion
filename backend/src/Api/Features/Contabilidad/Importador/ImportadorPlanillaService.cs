@@ -48,8 +48,11 @@ public sealed record FilaReporte(string Hoja, int Fila, string Clave, DestinoFil
 public sealed record TotalMoneda(decimal Calculado, decimal Planilla, decimal Diferencia, decimal? Entrada = null);
 public sealed record HojaReporte(string Nombre, bool Importable, IReadOnlyList<string> Motivos, int FilasLeidas, int FilasVacias,
     IReadOnlyDictionary<string, int> Conteos, TotalMoneda? Ars, TotalMoneda? Usd);
-public sealed record ParCambio(DateOnly Fecha, int FilaFinanciamiento, int FilaSalidaBancaria, decimal Ars, decimal Usd, decimal? Cotizacion);
-public sealed record ComisionReporte(string Hoja, int Fila, string Concepto, decimal Importe);
+/// <param name="PartidaFinanciamientoId">Partida ya guardada de cada lado (para "Unir como cambio"), o null si la fila no tiene partida.</param>
+public sealed record ParCambio(DateOnly Fecha, int FilaFinanciamiento, int FilaSalidaBancaria, decimal Ars, decimal Usd, decimal? Cotizacion,
+    Guid? PartidaFinanciamientoId = null, Guid? PartidaSalidaId = null);
+/// <param name="Guardada">La comisión queda guardada en la partida de la fila (F-21); false si la fila no tiene partida.</param>
+public sealed record ComisionReporte(string Hoja, int Fila, string Concepto, decimal Importe, decimal? ImporteVenta = null, bool Guardada = false);
 public sealed record EfectoMoneda(decimal? SaldoHoy, decimal? SaldoMinimo, DateOnly? FechaSaldoMinimo, int DiasSinCaja,
     int VencidosCantidad, decimal VencidosIngresos, decimal VencidosEgresos);
 public sealed record EfectoFlujo(DateOnly Desde, DateOnly Hasta, DateOnly Hoy, EfectoMoneda ArsAntes, EfectoMoneda ArsDespues, EfectoMoneda UsdAntes, EfectoMoneda UsdDespues);
@@ -445,7 +448,9 @@ public static class ImportadorPlanillaService
             Concepto = Recortar(f.Concepto, PartidaRules.MaxConcepto)!, Detalle = Recortar(f.Detalle, PartidaRules.MaxDetalle),
             Nota = Recortar(f.Nota, PartidaRules.MaxNota), Moneda = p.Monto.Moneda, Importe = importe, Cotizacion = cotizacion,
             ImporteUsd = PartidaRules.ImporteUsd(importe, p.Monto.Moneda, cotizacion),
-            VentaId = p.VentaId, ClienteId = p.ClienteId, Estado = EstadoPartida.Pendiente
+            VentaId = p.VentaId, ClienteId = p.ClienteId, Estado = EstadoPartida.Pendiente,
+            ImporteVenta = PartidaRules.AdmiteComision(f.Spec.Rubro) ? f.ImporteVenta : null,
+            Comision = PartidaRules.AdmiteComision(f.Spec.Rubro) ? f.Comision : null
         };
     }
 
@@ -463,12 +468,14 @@ public static class ImportadorPlanillaService
         hacia.Rubro = desde.Rubro; hacia.Tipo = desde.Tipo; hacia.Fecha = desde.Fecha; hacia.Concepto = desde.Concepto; hacia.Detalle = desde.Detalle;
         hacia.Nota = desde.Nota; hacia.Moneda = desde.Moneda; hacia.Importe = desde.Importe; hacia.Cotizacion = desde.Cotizacion;
         hacia.ImporteUsd = desde.ImporteUsd; hacia.VentaId = desde.VentaId; hacia.ClienteId = desde.ClienteId;
+        hacia.ImporteVenta = desde.ImporteVenta; hacia.Comision = desde.Comision;
     }
 
     private static List<string> Diferencias(Partida actual, Partida planilla, EstadoPartida deseado)
     {
         var d = new List<string>();
         var ar = FormatoArgentina.Cultura;
+        string Usd(decimal? v) => v is null ? "—" : $"USD {v.Value.ToString("N2", ar)}";
         if (actual.Fecha != planilla.Fecha) d.Add($"fecha {actual.Fecha:dd/MM/yyyy} → {planilla.Fecha:dd/MM/yyyy}");
         if (actual.Moneda != planilla.Moneda || actual.Importe != planilla.Importe)
             d.Add($"importe {actual.Moneda} {actual.Importe.ToString("N2", ar)} → {planilla.Moneda} {planilla.Importe.ToString("N2", ar)}");
@@ -478,6 +485,8 @@ public static class ImportadorPlanillaService
         if (actual.Nota != planilla.Nota) d.Add("nota");
         if (actual.Cotizacion != planilla.Cotizacion) d.Add("TC");
         if (actual.VentaId != planilla.VentaId || actual.ClienteId != planilla.ClienteId) d.Add("venta o cliente");
+        if (actual.ImporteVenta != planilla.ImporteVenta) d.Add($"importe de venta {Usd(actual.ImporteVenta)} → {Usd(planilla.ImporteVenta)}");
+        if (actual.Comision != planilla.Comision) d.Add($"comisión {Usd(actual.Comision)} → {Usd(planilla.Comision)}");
         var estadoActual = actual.Estado == EstadoPartida.Realizada && actual.MovimientoCajaId is null ? EstadoPartida.Pendiente : actual.Estado;
         if (estadoActual != deseado) d.Add($"estado {actual.Estado} → {deseado}");
         return d;
@@ -491,6 +500,10 @@ public static class ImportadorPlanillaService
         var inv = CultureInfo.InvariantCulture;
         var texto = string.Join('|', p.Rubro, p.Fecha.ToString("yyyy-MM-dd", inv), p.Concepto, p.Detalle, p.Nota, p.Moneda,
             p.Importe.ToString("0.00", inv), p.Cotizacion?.ToString("0.####", inv), p.Estado, p.MovimientoCajaId, p.VentaId, p.CuotaId, p.ClienteId);
+        // Fase 3a: importe de venta y comisión entran a la huella solo si tienen valor, así las partidas importadas antes
+        // (sin esos datos) conservan su huella y no pasan a contar como editadas a mano.
+        if (p.ImporteVenta is not null || p.Comision is not null)
+            texto += $"|{p.ImporteVenta?.ToString("0.00", inv)}|{p.Comision?.ToString("0.00", inv)}";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(texto)))[..16];
     }
 
@@ -623,6 +636,15 @@ public static class ImportadorPlanillaService
                 Total(MonedaCaja.ARS, h.TotalArsPlanilla), Total(MonedaCaja.USD, h.TotalUsdPlanilla));
         }).ToList();
 
+        // Fila con partida (existente o que esta corrida crea): ahí queda guardada la comisión.
+        static bool TienePartida(FilaReporte x) => x.PartidaId is not null && x.Destino is not (DestinoFila.NoSeImporta or DestinoFila.SinMovimiento
+            or DestinoFila.Ambigua or DestinoFila.Omitida or DestinoFila.CubiertaPorCuota or DestinoFila.CubiertaPorCobro);
+        // Partida que ya está en la base (al analizar, las que se crearían todavía no existen): se puede unir como cambio.
+        bool Guardada(FilaReporte x) => x.PartidaId is not null
+            && (aplicado ? TienePartida(x) : x.Destino is DestinoFila.YaImportada or DestinoFila.Actualizada or DestinoFila.Protegida);
+        Guid? PartidaGuardada(string hoja, int fila, MonedaCaja moneda) =>
+            filas.FirstOrDefault(x => x.Hoja == hoja && x.Fila == fila && x.Moneda == moneda && Guardada(x))?.PartidaId;
+
         // Posibles pares de cambio de moneda: pesos que entran por Financiamiento y dólares que salen por Salidas
         // bancarias el mismo día, con importes compatibles con el TC. Solo se sugieren: no se fusiona nada.
         var pares = new List<ParCambio>();
@@ -635,11 +657,15 @@ public static class ImportadorPlanillaService
                         var tc = fin.Cotizacion ?? sal.Cotizacion;
                         var compatible = tc is { } t && Math.Abs(usd.Importe * t - ars.Importe) <= ars.Importe * ToleranciaParCambio
                             || fin.ImporteUsdInformado > 0 && Math.Abs(fin.ImporteUsdInformado - usd.Importe) <= 0.01m;
-                        if (compatible) pares.Add(new ParCambio(fin.Fecha!.Value, fin.Fila, sal.Fila, ars.Importe, usd.Importe, tc));
+                        if (compatible) pares.Add(new ParCambio(fin.Fecha!.Value, fin.Fila, sal.Fila, ars.Importe, usd.Importe, tc,
+                            PartidaGuardada(fin.Hoja, fin.Fila, MonedaCaja.ARS), PartidaGuardada(sal.Hoja, sal.Fila, MonedaCaja.USD)));
                     }
 
+        // Comisión guardada: al importar, la fila tiene partida que se creó o actualizó (una protegida no se toca);
+        // al analizar, solo si la partida ya la tiene igual (YaImportada).
         var comisiones = interpretadas.Where(f => f.Comision is not null && !f.Vacia)
-            .Select(f => new ComisionReporte(f.Hoja, f.Fila, f.Concepto, f.Comision!.Value)).ToList();
+            .Select(f => new ComisionReporte(f.Hoja, f.Fila, f.Concepto, f.Comision!.Value, f.ImporteVenta,
+                filas.Any(x => x.Hoja == f.Hoja && x.Fila == f.Fila && (aplicado ? TienePartida(x) && x.Destino != DestinoFila.Protegida : x.Destino == DestinoFila.YaImportada)))).ToList();
 
         var resumen = Enum.GetValues<DestinoFila>().ToDictionary(d => d.ToString(), d => filas.Count(x => x.Destino == d));
         resumen["Revisar"] = filas.Count(x => x.Revisar);
@@ -652,15 +678,8 @@ public static class ImportadorPlanillaService
 
     // ── CSV ───────────────────────────────────────────────────────────────────
 
-    /// <summary>
-    /// Texto seguro para Excel: una celda que empieza con =, +, -, @ (o tabulador / retorno) se toma como fórmula;
-    /// se le antepone un apóstrofo para que quede como texto.
-    /// </summary>
-    public static string Neutralizar(string? valor)
-    {
-        if (string.IsNullOrEmpty(valor)) return "";
-        return valor[0] is '=' or '+' or '-' or '@' or '\t' or '\r' ? "'" + valor : valor;
-    }
+    /// <summary>Texto seguro para Excel (ver <see cref="CsvSeguro.Neutralizar"/>, compartido con la exportación de partidas).</summary>
+    public static string Neutralizar(string? valor) => CsvSeguro.Neutralizar(valor);
 
     /// <summary>CSV en formato argentino (";" y coma decimal, fechas dd/MM/aaaa, UTF-8 con BOM).</summary>
     public static byte[] Csv(ReporteImportacion r)
@@ -689,8 +708,9 @@ public static class ImportadorPlanillaService
         }
         if (r.Comisiones.Count > 0)
         {
-            sb.Append("\r\nComisiones (importe de venta − importe pagado; no se guardan)\r\nHoja;Fila;Concepto;Comisión\r\n");
-            foreach (var c in r.Comisiones) sb.Append(string.Join(';', T(c.Hoja), c.Fila, T(c.Concepto), N(c.Importe))).Append("\r\n");
+            sb.Append("\r\nComisiones en USD (importe de venta − importe pagado; se guardan en la partida del cobro)\r\nHoja;Fila;Concepto;Importe de venta;Comisión;Guardada\r\n");
+            foreach (var c in r.Comisiones)
+                sb.Append(string.Join(';', T(c.Hoja), c.Fila, T(c.Concepto), N(c.ImporteVenta), N(c.Importe), c.Guardada ? "Sí" : "No")).Append("\r\n");
         }
         return [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes(sb.ToString())];
     }

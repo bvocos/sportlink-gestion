@@ -35,7 +35,8 @@ public sealed record FilaInterpretada(
     string Hoja, int Fila, HojaSpec Spec, DateOnly? Fecha, EstadoFila? Estado, string? EstadoTexto,
     string Concepto, string? Detalle, string? Nota, string? Cliente, string? CodigoVenta, int? NumeroCuota,
     decimal? Cotizacion, IReadOnlyList<MontoFila> Montos, decimal TotalArsPlanilla, decimal TotalUsdPlanilla,
-    decimal ImporteUsdInformado, decimal? Comision, string? Omitida, bool Vacia, IReadOnlyList<MontoFila>? MontosEntrada = null);
+    decimal ImporteUsdInformado, decimal? Comision, string? Omitida, bool Vacia, IReadOnlyList<MontoFila>? MontosEntrada = null,
+    decimal? ImporteVenta = null);
 
 /// <summary>Interpretación pura de la planilla: encabezados, fechas, monedas, importes, estados y defectos.</summary>
 public static class PlanillaInterpretacion
@@ -304,10 +305,13 @@ public static class PlanillaInterpretacion
 
         var original = Numero(G(RolColumna.ImporteVentaOriginal), out _);
         var pagado = Numero(G(RolColumna.ImportePagado), out _);
-        decimal? comision = original is { } o && pagado is { } p && o - p != 0 ? PartidaRules.Redondear(o - p) : null;
+        // F-21: comisión como la planilla (Comision = Importe de Venta USD − Importe Pagado). Solo en las filas que la tienen
+        // se guardan el importe de venta y la comisión en la partida.
+        var comision = PartidaRules.CalcularComision(original, pagado) is { } c && c != 0 ? c : (decimal?)null;
+        var importeVenta = comision is null ? null : original is { } o ? PartidaRules.Redondear(o) : (decimal?)null;
 
         return new FilaInterpretada(spec.Nombre, f.Numero, spec, fecha, estado, estadoTexto, concepto, detalle, nota, cliente,
             PlanillaHojas.CodigoVenta(nota, detalleCol), PlanillaHojas.NumeroCuota(cuotaTexto),
-            tc, montos, totalArs, totalUsd, usd, comision, omitida, false, entrada);
+            tc, montos, totalArs, totalUsd, usd, comision, omitida, false, entrada, importeVenta);
     }
 }
