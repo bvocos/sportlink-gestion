@@ -48,7 +48,7 @@ Con el flag apagado, todo `/api/contabilidad/*` responde 404 y el menú no apare
   - En los totales, esas columnas suman a ingresos si el neto del día es positivo y a egresos si es negativo.
   - Las transferencias entre cajas de la misma moneda se netean.
 - **Cuotas:** una cuota con una partida de cobro que la apunta no se suma aparte: manda la partida.
-- **Gastos:** el módulo Gastos no pasa por Caja. Aparece como fila informativa, "Gastos registrados (no pasan por Caja)", sin sumar en ningún saldo.
+- **Gastos:** hasta la Fase 3b el módulo Gastos aparecía como fila informativa ("Gastos registrados"). Desde la Fase 3b los gastos se migran a partidas fuera de Caja (F-19) y, con Contabilidad activa, se cargan en Partidas. Ver "Fase 3b".
 - **Mínimos de caja:** se guardan en una tabla de configuración por sucursal. Vacío significa que no hay mínimo y solo se avisa SIN CAJA.
 - **Anular una partida conciliada:** pide además el permiso `conciliar`, porque la desvincula de Caja.
 - **Candidatos para conciliar:**
@@ -61,7 +61,7 @@ Con el flag apagado, todo `/api/contabilidad/*` responde 404 y el menú no apare
 - **"Próximos 7 días":** va de hoy a hoy + 6.
 - **El "equivalente en la planilla" de cada fórmula:**
   - Indica hoja y columna cuando la planilla tiene un equivalente directo.
-  - Las reglas nuevas lo dicen explícitamente ("Sin equivalente en la planilla"). Son el corte real/previsto, los vencidos, la conciliación, el cambio de moneda, los otros movimientos de Caja y los gastos registrados.
+  - Las reglas nuevas lo dicen explícitamente ("Sin equivalente en la planilla"). Son el corte real/previsto, los vencidos, la conciliación, el cambio de moneda, los otros movimientos de Caja y los registros fuera de Caja.
 - **Defecto H-1 de la planilla:**
   - Flujo diario!Q lee 'Gastos operativos'!D (Importe USD) en vez de H (Total ARS).
   - Con la fórmula correcta, el saldo final en pesos pasa de +216.161,52 a −122.751,08.
@@ -258,10 +258,113 @@ Migración aditiva `20261222150224_AddComisionYCambioMoneda`: agrega a `Partidas
   - Para otro importe hay un diálogo aparte con advertencia, que manda `permitirDiferencia: true`.
   - Deja en la nota "Conciliada con diferencia de X (partida A, Caja B)" y un registro de auditoría con los dos importes.
 
+## Fase 3b: registros fuera de Caja, registrar en Caja y gastos en Partidas
+
+Migración: `20261222160213_AddPartidaFueraDeCaja`. Agrega la columna `FueraDeCaja` (bool, `false` por defecto) a `Partidas`. Es aditiva: las partidas que ya existen quedan con `false` y nada cambia para ellas.
+
+### Registros fuera de Caja (F-19)
+
+- **Qué son:** una partida Realizada, con `FueraDeCaja = true` y sin movimiento de Caja. Es un hecho que ya pasó pero no pasó por Caja (un gasto del módulo Gastos, una fila de la planilla dada por hecha sin movimiento).
+- **Qué no hacen:**
+  - no son previstas ni vencidas;
+  - no entran al flujo, ni al real ni al previsto, ni al detalle de una celda;
+  - no suman a los totales de ingresos y egresos de la lista.
+- **Dónde se ven:**
+  - en Partidas, con la marca "Fuera de Caja", el filtro "Fuera de Caja" y una fila de totales propia por moneda ("Registros fuera de Caja");
+  - en el CSV, con el estado "Realizada (fuera de Caja)" (sin columnas nuevas);
+  - en el flujo, en el contador "Registros fuera de Caja: N (USD x / ARS y)" de las partidas del rango. Reemplaza a la fila "Gastos registrados".
+- **F-19:** el ID se reusa para "Registro fuera de Caja" (la fórmula "Gastos registrados" ya no existe). No tiene equivalente en la planilla: allá estos hechos sumaban al saldo; acá quedan aparte y el saldo real sale de Caja.
+- **Editar:** se puede cambiar todo, también el importe y la moneda, porque no hay movimiento que lo respalde. Un cambio de importe o moneda deja además el registro de auditoría "Corregir importe de un registro fuera de Caja", con antes y después.
+- **Conciliar** un registro con un movimiento que ya existe le saca la marca y pasa a ser una partida conciliada común.
+- **Eliminar:** como toda Realizada, no se elimina (409). Se anula.
+- **Quién los crea:** solo la migración de gastos y el importador. El alta manual siempre crea partidas pendientes.
+
+### Registrar en Caja
+
+- `POST /api/contabilidad/partidas/{id}/registrar-caja`, con `{ cuentaCajaId, fecha, cotizacion, confirmo: true }`.
+- **A qué partidas aplica:** a una pendiente o a un registro fuera de Caja.
+  - No aplica (409) a una pata de cambio de moneda (esa va con "Transferir" en Caja y después se concilia), a una conciliada, a una anulada ni a una Realizada sin la marca.
+  - Una partida de otra sucursal da 404.
+- **Qué hace:**
+  - crea un movimiento de Caja por el importe de la partida: un ingreso para una partida de ingreso y un retiro para una de egreso;
+  - el concepto es "Contabilidad · {rubro}: {concepto}", así se identifica en Caja que salió de Contabilidad;
+  - el movimiento no tiene venta ni cuota;
+  - concilia la partida con el movimiento en la misma transacción: todo o nada.
+- **Datos que pide:**
+  - la caja: de la misma moneda y de la misma sucursal; sin caja elegida, la predeterminada de la moneda;
+  - la fecha real: hoy por defecto, nunca futura. Un día pasado deja el movimiento al mediodía de ese día (hora argentina);
+  - la cotización si la caja es en pesos (si no se manda, la de la partida).
+- **Misma lógica que Caja:** el registro manual de Caja se movió a `Shared/Common/MovimientoManualService.cs` y lo usan los dos (`POST /api/caja/movimientos` y esta acción). Resuelve la caja, controla el permiso de banco, valida la cotización y, en un retiro, controla que alcance el saldo, con la sucursal bloqueada. Los tests de Caja siguen verdes sin tocarlos.
+- **Permisos:**
+  - `contabilidad.conciliar` y además `caja.crear`; si falta `caja.crear`, 403 con un mensaje claro;
+  - una caja de banco pide además `caja.moverBanco` (la misma regla que Caja);
+  - el administrador puede todo.
+- **Auditoría:** "Registrar en Caja", con la partida, el movimiento, la caja, el importe y si era un registro fuera de Caja.
+- **Pantalla:**
+  - en Partidas, la acción "Registrar en Caja" abre un diálogo de dos pasos: datos y una confirmación que repite importe, moneda, caja y el efecto en el saldo de esa caja;
+  - después de cargar un egreso nuevo con fecha de hoy o anterior, se ofrece "Registrar en Caja ahora". Si no, queda pendiente.
+
+### Gastos → Partidas
+
+- **Endpoint:** `POST /api/contabilidad/gastos/migrar` con `{ modo, confirmo }`.
+  - `modo` es "analizar" (no escribe nada), "aplicar" o "deshacer". Los dos últimos piden `confirmo: true`.
+  - Actúa sobre la sucursal activa.
+- **Tres llaves, como el importador:**
+  - el interruptor de entorno `Contabilidad__MigracionGastos__Habilitado`: apagado por defecto (la ruta responde 404 antes de autenticar) y prendido solo en develop;
+  - el flag de la sucursal `usaContabilidad`;
+  - el permiso `contabilidad.configurar`.
+- **Pantalla:** el panel "Gastos → Partidas" en Configuración de Contabilidad, visible solo con el interruptor y el permiso. Tiene los botones Analizar, Migrar y Deshacer.
+- **Qué partida genera cada gasto:**
+  - Gastos operativos, egreso, en USD (el módulo Gastos vale todo en dólares), con el importe y la fecha del gasto;
+  - Concepto = Categoría (o "Gasto" si está vacía), Detalle = Descripción, Nota = Observaciones;
+  - Realizada y fuera de Caja;
+  - `ExternalKey = gasto:{GastoId}`: aplicar de nuevo no duplica y reporta los "ya migrados".
+- **No se migran** los gastos raros: importe ≤ 0, fecha imposible (antes de 2000 o después de 2100) o fecha futura. El análisis los lista con el motivo.
+- **El análisis informa:**
+  - cantidad y total a migrar, y ya migrados;
+  - los raros;
+  - cuántos coinciden con un retiro de Caja del mismo importe en USD (±0,01) a ±3 días, que no sea transferencia ni esté conciliado. Es solo una sugerencia: nada se concilia solo.
+- **Los Gasto originales** no se modifican ni se borran nunca.
+- **Deshacer** borra solo las partidas `gasto:*` de la sucursal, también las que se conciliaron o registraron en Caja después (los movimientos de Caja no se tocan). Informa cuántas estaban conciliadas.
+- **Auditoría:** "Migración de gastos a partidas" y "Deshacer migración de gastos".
+
+### Gastos con Contabilidad activa
+
+- Con `usaContabilidad = true` en la sucursal:
+  - el menú "Gastos" se oculta y `/gastos` lleva a Partidas con el filtro de Gastos operativos;
+  - `POST`, `PUT` y `DELETE` de `/api/gastos` responden 409 "Los gastos ahora se cargan en Contabilidad → Partidas";
+  - los `GET` siguen funcionando.
+- En Partidas, "Nuevo gasto" abre el alta en Gastos operativos. El concepto se autocompleta también con las categorías usadas en Gastos.
+- Con el flag apagado, Gastos funciona exactamente como antes.
+
+### Opción del importador: registros fuera de Caja
+
+- La casilla "Guardar los hechos sin movimiento de Caja como registros fuera de Caja", o el campo `fueraDeCaja=true` del formulario (también en la URL). Apagada por defecto.
+- **Apagada:** igual que antes. Los hechos sin movimiento quedan como "Sin movimiento de Caja" y no se importan.
+- **Prendida:**
+  - esas filas se importan como Realizadas y fuera de Caja, con su `ExternalKey` de siempre (idempotente; el importe es el total de la planilla). El destino en el reporte es "Registro fuera de Caja";
+  - una fila ya importada como pendiente que la planilla pasa a dar por hecha, sin movimiento, se convierte en registro;
+  - no se crea ningún movimiento de Caja;
+  - las ambiguas y las anuladas no cambian.
+- **El análisis** muestra la cantidad y los totales por hoja, rubro y moneda (también en el CSV). Cambiar la casilla obliga a analizar de nuevo antes de importar.
+- **Reimportar:**
+  - un registro ya importado se mantiene al día con la planilla, con o sin la casilla;
+  - las conciliadas y las editadas a mano no se tocan (siguen "Protegida");
+  - si un hecho que no tenía movimiento después lo tiene en Caja, la próxima importación lo concilia y le saca la marca, sin duplicar.
+- **Huella:** la marca entra a la huella solo cuando está puesta. Las partidas importadas antes conservan su huella y no pasan a contar como editadas a mano.
+
+### Cómo volver atrás
+
+- **Migración de gastos:** "Deshacer" en Configuración (o `modo: "deshacer"`). Los gastos originales nunca se tocaron. Después se apaga el interruptor `Contabilidad__MigracionGastos__Habilitado`.
+- **Registros del importador:** "Deshacer importación" borra todas las partidas importadas de la planilla, registros incluidos. Sin la casilla, la próxima importación no crea registros nuevos.
+- **Bloqueo de Gastos:** se apaga el flag `usaContabilidad` de la sucursal y Gastos vuelve a funcionar como siempre.
+- **Registrar en Caja:** se desconcilia la partida y el movimiento se borra o corrige en Caja, como cualquier movimiento manual.
+- **Columna:** la migración `20261222160213_AddPartidaFueraDeCaja` tiene su `Down`, que borra la columna.
+
 ## Puntos abiertos
 
-- **Gastos:** falta decidir cómo se integran al flujo, ya sea con un movimiento de Caja o como partida, sin cargarlos dos veces. Hasta entonces quedan como fila informativa (Fase 3b).
-- **Comisiones con datos reales:** se verifican en la Fase 3b, cuando las filas de Ventas confirmadas con comisión tengan partida. Además:
+- **Registros fuera de Caja y el saldo real:** los registros no suman a ningún saldo. Si la plata de esos hechos sí salió o entró, el saldo real se corrige en Caja (por ejemplo, el ajuste de apertura en pesos que carga Bruno a mano) o registrando cada partida en Caja.
+- **Comisiones con datos reales:** se verifican al reimportar en develop, cuando las filas de Ventas confirmadas con comisión tengan partida. Además:
   - la fila 20 no tiene estado y se omite;
   - las filas 9 y 10 se liquidaron en pesos y su comisión queda en USD.
 - **Links del detalle de una celda:** van a Ventas o Cuotas en general, no a la venta o cuota puntual. Esas pantallas no tienen una ruta de detalle y en esta fase no se crean.
