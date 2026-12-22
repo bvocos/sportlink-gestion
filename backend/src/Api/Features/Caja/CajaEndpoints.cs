@@ -21,14 +21,9 @@ public record EstadoCuentaCajaRequest(bool Activa);
 public static class CajaEndpoints
 {
     internal static string? ValidateWithdrawal(TipoMovimiento tipo, decimal monto, decimal saldo, MonedaCaja moneda = MonedaCaja.USD) =>
-        tipo == TipoMovimiento.Retiro && monto > saldo
-            ? moneda == MonedaCaja.ARS
-                ? FormatoArgentina.Texto($"El retiro supera los pesos disponibles en caja ({saldo:N2}).")
-                : FormatoArgentina.Texto($"El retiro supera los dólares disponibles en caja ({saldo:N2}).")
-            : null;
+        MovimientoManualService.ValidarRetiro(tipo, monto, saldo, moneda);
 
-    internal static string RetiroSuperaSaldo(string caja, decimal saldo) =>
-        FormatoArgentina.Texto($"El retiro supera el saldo disponible en {caja} ({saldo:N2}).");
+    internal static string RetiroSuperaSaldo(string caja, decimal saldo) => MovimientoManualService.RetiroSuperaSaldo(caja, saldo);
 
     public static void MapCajaEndpoints(this IEndpointRouteBuilder app)
     {
@@ -111,60 +106,27 @@ public static class CajaEndpoints
             errors["sucursalId"] = ["La sucursal seleccionada no existe o está inactiva."];
         if (errors.Count > 0) return Results.ValidationProblem(errors);
 
-        var resuelta = await CuentasCajaService.ResolverCaja(db, sucursalId!.Value, request.CuentaCajaId, request.Moneda, ct);
-        if (resuelta.Error is not null)
-            return Results.ValidationProblem(new Dictionary<string, string[]> { ["cuentaCajaId"] = [resuelta.Error] });
-        var cuenta = resuelta.Cuenta!;
-        if (CuentasCajaService.MotivoBloqueoManual(currentUser, cuenta, request.Tipo) is { } bloqueo)
-            return Results.Json(new { message = bloqueo }, statusCode: StatusCodes.Status403Forbidden);
-        var moneda = cuenta.Moneda;
-        var currencyError = MonedaCajaService.Validate(moneda, request.Cotizacion);
-        if (currencyError is not null)
-            return Results.ValidationProblem(new Dictionary<string, string[]> { ["cotizacion"] = [currencyError] });
-        var cotizacion = moneda == MonedaCaja.ARS ? request.Cotizacion : null;
-        var montoUsd = MonedaCajaService.MontoUsd(request.Monto, moneda, cotizacion);
-        if (db.Entry(cuenta).State == EntityState.Added) await db.SaveChangesAsync(ct);
-        var cuentaId = cuenta.Id; var cuentaNombre = cuenta.Nombre;
-        var usaCuentas = await CuentasCajaService.UsaCuentasCaja(db, sucursalId.Value, ct);
-
-        var executionStrategy = db.Database.CreateExecutionStrategy();
-        var attempt = 0;
-        return await executionStrategy.ExecuteAsync(async () =>
+        // La misma lógica que "Registrar en Caja" de Contabilidad (MovimientoManualService).
+        var r = await MovimientoManualService.Registrar(db, currentUser, sucursalId!.Value,
+            new PedidoMovimientoManual(request.Tipo, request.Monto, concepto!, request.CuentaCajaId, request.Moneda, request.Cotizacion), null, ct);
+        if (r.Falla is { } falla) return RespuestaFalla(falla, r.Mensaje!, r.Campo);
+        var movement = r.Movimiento!; var cuentaNombre = r.CuentaNombre;
+        return Results.Created($"/api/caja/movimientos/{movement.Id}", new
         {
-            if (attempt++ > 0) db.ChangeTracker.Clear();
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            // Serializa movimientos de una misma sucursal para que retiros concurrentes no consuman el mismo saldo.
-            await LockSucursal(db, sucursalId.Value, ct);
-            if (request.Tipo == TipoMovimiento.Retiro)
-            {
-                var saldo = await CuentasCajaService.Saldo(db, cuentaId, ct);
-                if (request.Monto > saldo)
-                    // Sin varias cajas el mensaje sigue siendo el de siempre (dólares / pesos en caja).
-                    return (IResult)Results.Conflict(new
-                    {
-                        message = usaCuentas ? RetiroSuperaSaldo(cuentaNombre, saldo) : ValidateWithdrawal(request.Tipo, request.Monto, saldo, moneda)
-                    });
-            }
-
-            var movement = new MovimientoCaja
-            {
-                Tipo = request.Tipo, Monto = montoUsd, Concepto = concepto!,
-                MonedaCobro = moneda, ImporteMonedaCobro = CuentasCajaService.Redondear(request.Monto),
-                CotizacionAplicada = cotizacion, CuentaCajaId = cuentaId,
-                Usuario = UserName(currentUser), Fecha = DateTimeOffset.UtcNow, SucursalId = sucursalId.Value
-            };
-            db.MovimientosCaja.Add(movement);
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-            return (IResult)Results.Created($"/api/caja/movimientos/{movement.Id}", new
-            {
-                movement.Id, movement.SucursalId, movement.Tipo, movement.Fecha, movement.Monto, movement.NumeroRecibo,
-                movement.MonedaCobro, movement.ImporteMonedaCobro, movement.CotizacionAplicada, movement.Concepto,
-                movement.Usuario, movement.VentaId, movement.CuotaId, movement.CobroVentaId, movement.CreatedAt,
-                movement.CuentaCajaId, cuentaNombre, movement.TransferenciaCajaId, esTransferencia = false
-            });
+            movement.Id, movement.SucursalId, movement.Tipo, movement.Fecha, movement.Monto, movement.NumeroRecibo,
+            movement.MonedaCobro, movement.ImporteMonedaCobro, movement.CotizacionAplicada, movement.Concepto,
+            movement.Usuario, movement.VentaId, movement.CuotaId, movement.CobroVentaId, movement.CreatedAt,
+            movement.CuentaCajaId, cuentaNombre, movement.TransferenciaCajaId, esTransferencia = false
         });
     }
+
+    /// <summary>Respuesta HTTP de cada falla de un movimiento manual: 400 con el campo, 403 o 409, como siempre respondió Caja.</summary>
+    public static IResult RespuestaFalla(FallaMovimiento falla, string mensaje, string? campo) => falla switch
+    {
+        FallaMovimiento.Validacion => Results.ValidationProblem(new Dictionary<string, string[]> { [campo ?? "general"] = [mensaje] }),
+        FallaMovimiento.Prohibido => Results.Json(new { message = mensaje }, statusCode: StatusCodes.Status403Forbidden),
+        _ => Results.Conflict(new { message = mensaje })
+    };
 
     private static async Task<IResult> Transferir(TransferenciaRequest request, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
     {
@@ -378,9 +340,7 @@ public static class CajaEndpoints
         return Results.Ok(CuentaDto(cuenta, saldo, await db.MovimientosCaja.IgnoreQueryFilters().AnyAsync(x => x.CuentaCajaId == id, ct)));
     }
 
-    private static Task LockSucursal(AppDbContext db, Guid sucursalId, CancellationToken ct) =>
-        db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Sucursales\" WHERE \"Id\" = {sucursalId} FOR UPDATE", ct);
+    private static Task LockSucursal(AppDbContext db, Guid sucursalId, CancellationToken ct) => MovimientoManualService.BloquearSucursal(db, sucursalId, ct);
 
-    private static string UserName(ClaimsPrincipal user) =>
-        user.Identity?.Name ?? user.FindFirstValue("usuario") ?? "sistema";
+    private static string UserName(ClaimsPrincipal user) => MovimientoManualService.NombreUsuario(user);
 }
