@@ -35,12 +35,14 @@ public sealed record FilaInterpretada(
     string Hoja, int Fila, HojaSpec Spec, DateOnly? Fecha, EstadoFila? Estado, string? EstadoTexto,
     string Concepto, string? Detalle, string? Nota, string? Cliente, string? CodigoVenta, int? NumeroCuota,
     decimal? Cotizacion, IReadOnlyList<MontoFila> Montos, decimal TotalArsPlanilla, decimal TotalUsdPlanilla,
-    decimal ImporteUsdInformado, decimal? Comision, string? Omitida, bool Vacia);
+    decimal ImporteUsdInformado, decimal? Comision, string? Omitida, bool Vacia, IReadOnlyList<MontoFila>? MontosEntrada = null);
 
 /// <summary>Interpretación pura de la planilla: encabezados, fechas, monedas, importes, estados y defectos.</summary>
 public static class PlanillaInterpretacion
 {
     public const string PisadoAMano = "Importe cargado a mano en columna con fórmula";
+    public const string TotalDistintoVenta = "Total distinto del importe de venta (informativo)";
+    public const string TotalDistintoImporte = "Total distinto del importe (informativo)";
     public const string TotalArsFaltante = "Falta Total ARS";
     public const string TotalUsdFaltante = "Falta Total USD";
     public const string FlujoSinFormula = "Fila del flujo sin fórmula";
@@ -85,6 +87,20 @@ public static class PlanillaInterpretacion
         }
         problemas.AddRange(libres.Select(x => $"Encabezado no reconocido en la columna {x.Letra}: \"{x.Texto.Trim()}\"."));
         return (letras, problemas, coincidencias);
+    }
+
+    /// <summary>Texto informativo de la diferencia entre la entrada y el total: "venta USD 27.104, cobrado USD 11.512".</summary>
+    public static string Observacion(HojaSpec spec, EstadoFila? estado, string nombreEntrada, decimal entrada, decimal total, MonedaCaja moneda)
+    {
+        var ingreso = spec.EsCobro || spec.SoloPendientes || spec.Rubro == RubroPartida.Financiamiento;
+        var nombreTotal = estado switch
+        {
+            EstadoFila.Hecho => ingreso ? "cobrado" : "pagado",
+            EstadoFila.Pendiente => ingreso ? "a cobrar" : "a pagar",
+            _ => "total"
+        };
+        string M(decimal v) => $"{moneda} {v.ToString("#,##0.##", Ar)}";
+        return $"{nombreEntrada} {M(entrada)}, {nombreTotal} {M(total)}";
     }
 
     public static decimal? Numero(Celda? c, out bool textoInvalido)
@@ -228,13 +244,35 @@ public static class PlanillaInterpretacion
             if (ars > 0) montos.Add(new(MonedaCaja.ARS, PartidaRules.Redondear(ars)));
         }
 
-        // Totales de la planilla: cargados a mano o faltantes.
-        foreach (var (celda, rol) in new[] { (celdaTotalArs, RolColumna.TotalArs), (celdaTotalUsd, RolColumna.TotalUsd) })
-            if (celda is { Formula: false, Numero: not null and not 0 })
-                Defecto(rol, PisadoAMano, $"La columna {celda.Columna} ({(rol == RolColumna.TotalArs ? "Total ARS" : "Total USD")}) lleva fórmula y en esta fila tiene un importe cargado a mano.");
-        if (montos.Any(m => m.Moneda == MonedaCaja.ARS) && celdaTotalArs?.Numero is null)
+        // El importe de cada partida es el que la planilla suma en su propio flujo: Total ARS y Total USD, aunque
+        // estén tipeados a mano. Lo calculado desde las columnas de entrada (importe de venta, USD × TC) queda como
+        // dato informativo. Si falta el total de una moneda que la entrada sí tiene, se usa la entrada (defecto aparte).
+        var entrada = montos.ToList();
+        if (omitida is null)
+        {
+            montos.Clear();
+            foreach (var (moneda2, celda) in new[] { (MonedaCaja.USD, celdaTotalUsd), (MonedaCaja.ARS, celdaTotalArs) })
+            {
+                var deEntrada = entrada.Where(m => m.Moneda == moneda2).Sum(m => m.Importe);
+                if (celda?.Numero is decimal total && total > 0) montos.Add(new(moneda2, PartidaRules.Redondear(total)));
+                else if (deEntrada > 0) montos.Add(new(moneda2, deEntrada));
+            }
+            // Orden estable: el mismo que antes (USD primero cuando se liquida en dólares, ARS primero si no).
+            if (entrada.Count > 0 && entrada[0].Moneda == MonedaCaja.ARS) montos.Reverse();
+        }
+
+        // Totales de la planilla: tipeados a mano (informativo si difieren de la entrada) o faltantes.
+        foreach (var (celda, rol, moneda2) in new[] { (celdaTotalArs, RolColumna.TotalArs, MonedaCaja.ARS), (celdaTotalUsd, RolColumna.TotalUsd, MonedaCaja.USD) })
+        {
+            if (celda is not { Formula: false, Numero: not null and not 0 }) continue;
+            var deEntrada = entrada.Where(m => m.Moneda == moneda2).Sum(m => m.Importe);
+            if (Math.Abs(celda.Numero!.Value - deEntrada) <= 0.01m) continue;
+            var (tipo, nombreEntrada) = spec.EsCobro || spec.SoloPendientes ? (TotalDistintoVenta, "venta") : (TotalDistintoImporte, "importe");
+            Defecto(rol, tipo, $"{Observacion(spec, estado, nombreEntrada, deEntrada, celda.Numero.Value, moneda2)} (columna {celda.Columna} tipeada a mano; se importa el total).");
+        }
+        if (entrada.Any(m => m.Moneda == MonedaCaja.ARS) && celdaTotalArs?.Numero is null)
             Defecto(RolColumna.TotalArs, TotalArsFaltante, "La fila tiene pesos y la celda Total ARS está vacía: el flujo de la planilla no los suma.");
-        if (montos.Any(m => m.Moneda == MonedaCaja.USD) && celdaTotalUsd?.Numero is null)
+        if (entrada.Any(m => m.Moneda == MonedaCaja.USD) && celdaTotalUsd?.Numero is null)
             Defecto(RolColumna.TotalUsd, TotalUsdFaltante, "La fila tiene dólares y la celda Total USD está vacía: el flujo de la planilla no los suma.");
 
         // Fecha y estado: sin ellos la fila no se importa (sus importes igual entran al control de totales).
@@ -270,6 +308,6 @@ public static class PlanillaInterpretacion
 
         return new FilaInterpretada(spec.Nombre, f.Numero, spec, fecha, estado, estadoTexto, concepto, detalle, nota, cliente,
             PlanillaHojas.CodigoVenta(nota, detalleCol), PlanillaHojas.NumeroCuota(cuotaTexto),
-            tc, montos, totalArs, totalUsd, usd, comision, omitida, false);
+            tc, montos, totalArs, totalUsd, usd, comision, omitida, false, entrada);
     }
 }

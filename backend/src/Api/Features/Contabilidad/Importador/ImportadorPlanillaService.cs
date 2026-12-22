@@ -41,9 +41,11 @@ public enum DestinoFila
 
 public sealed record FilaReporte(string Hoja, int Fila, string Clave, DestinoFila Destino, RubroPartida Rubro, MonedaCaja? Moneda, decimal? Importe,
     DateOnly? Fecha, string Concepto, string? Detalle, string? EstadoPlanilla, string? Motivo, bool Revisar,
-    Guid? PartidaId, Guid? MovimientoCajaId, Guid? VentaId, Guid? CuotaId, int? CuotaNumero, Guid? ClienteId);
+    Guid? PartidaId, Guid? MovimientoCajaId, Guid? VentaId, Guid? CuotaId, int? CuotaNumero, Guid? ClienteId,
+    decimal? ImporteEntrada = null, string? Observacion = null);
 
-public sealed record TotalMoneda(decimal Calculado, decimal Planilla, decimal Diferencia);
+/// <param name="Entrada">Lo que suman las columnas de entrada (importe de venta, USD × TC): informativo.</param>
+public sealed record TotalMoneda(decimal Calculado, decimal Planilla, decimal Diferencia, decimal? Entrada = null);
 public sealed record HojaReporte(string Nombre, bool Importable, IReadOnlyList<string> Motivos, int FilasLeidas, int FilasVacias,
     IReadOnlyDictionary<string, int> Conteos, TotalMoneda? Ars, TotalMoneda? Usd);
 public sealed record ParCambio(DateOnly Fecha, int FilaFinanciamiento, int FilaSalidaBancaria, decimal Ars, decimal Usd, decimal? Cotizacion);
@@ -583,13 +585,24 @@ public static class ImportadorPlanillaService
     // ── Reporte ───────────────────────────────────────────────────────────────
 
     private static FilaReporte Fila(FilaInterpretada f, string clave, DestinoFila destino, MontoFila? monto, string? motivo) =>
-        new(f.Hoja, f.Fila, clave, destino, f.Spec.Rubro, monto?.Moneda, monto?.Importe, f.Fecha, f.Concepto, f.Detalle, f.EstadoTexto, motivo,
-            false, null, null, null, null, f.NumeroCuota, null);
+        new FilaReporte(f.Hoja, f.Fila, clave, destino, f.Spec.Rubro, monto?.Moneda, monto?.Importe, f.Fecha, f.Concepto, f.Detalle, f.EstadoTexto, motivo,
+            false, null, null, null, null, f.NumeroCuota, null) with { ImporteEntrada = Entrada(f, monto), Observacion = Observar(f, monto) };
 
     private static FilaReporte Fila(Propuesta p, DestinoFila destino, string? motivo, Partida? partida, Guid? movimiento = null, bool revisar = false) =>
         new(p.Fila.Hoja, p.Fila.Fila, p.Clave, destino, p.Fila.Spec.Rubro, p.Monto.Moneda, PartidaRules.Redondear(p.Monto.Importe), p.Fila.Fecha,
             p.Fila.Concepto, p.Fila.Detalle, p.Fila.EstadoTexto, motivo, revisar,
-            partida?.Id, movimiento ?? partida?.MovimientoCajaId, p.VentaId, p.Cuota?.Id, p.Cuota?.Numero ?? p.Fila.NumeroCuota, p.ClienteId);
+            partida?.Id, movimiento ?? partida?.MovimientoCajaId, p.VentaId, p.Cuota?.Id, p.Cuota?.Numero ?? p.Fila.NumeroCuota, p.ClienteId)
+        { ImporteEntrada = Entrada(p.Fila, p.Monto), Observacion = Observar(p.Fila, p.Monto) };
+
+    /// <summary>Lo que dan las columnas de entrada para esa moneda (informativo; la partida usa el total).</summary>
+    private static decimal? Entrada(FilaInterpretada f, MontoFila? monto) =>
+        monto is null || f.MontosEntrada is null ? null : PartidaRules.Redondear(f.MontosEntrada.Where(m => m.Moneda == monto.Moneda).Sum(m => m.Importe));
+
+    private static string? Observar(FilaInterpretada f, MontoFila? monto)
+    {
+        if (Entrada(f, monto) is not { } e || monto is null || Math.Abs(e - monto.Importe) <= 0.01m) return null;
+        return PlanillaInterpretacion.Observacion(f.Spec, f.Estado, f.Spec.EsCobro || f.Spec.SoloPendientes ? "venta" : "importe", e, monto.Importe, monto.Moneda);
+    }
 
     private static ReporteImportacion ArmarReporte(string archivo, bool aplicado, LecturaPlanilla lectura, List<FilaInterpretada> interpretadas,
         List<FilaReporte> filas, List<DefectoPlanilla> defectos, List<PartidaHuerfana> huerfanas, EfectoFlujo efecto, List<Guid> creadas, List<Guid> actualizadas)
@@ -603,7 +616,8 @@ public static class ImportadorPlanillaService
             TotalMoneda Total(MonedaCaja moneda, decimal planilla)
             {
                 var calculado = PartidaRules.Redondear(conDatos.SelectMany(f => f.Montos).Where(m => m.Moneda == moneda).Sum(m => m.Importe));
-                return new TotalMoneda(calculado, planilla, PartidaRules.Redondear(calculado - planilla));
+                var entrada = PartidaRules.Redondear(conDatos.SelectMany(f => f.MontosEntrada ?? f.Montos).Where(m => m.Moneda == moneda).Sum(m => m.Importe));
+                return new TotalMoneda(calculado, planilla, PartidaRules.Redondear(calculado - planilla), entrada);
             }
             return new HojaReporte(h.Nombre, true, [], conDatos.Count, propias.Count - conDatos.Count, conteos,
                 Total(MonedaCaja.ARS, h.TotalArsPlanilla), Total(MonedaCaja.USD, h.TotalUsdPlanilla));
@@ -656,17 +670,17 @@ public static class ImportadorPlanillaService
         string N(decimal? v) => v?.ToString("N2", ar) ?? "";
         static string F(DateOnly? f) => f?.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) ?? "";
         var sb = new StringBuilder();
-        sb.Append("Hoja;Fila;Destino;Rubro;Moneda;Importe;Fecha;Concepto;Detalle;Estado en la planilla;Motivo;Revisar;Cuota\r\n");
+        sb.Append("Hoja;Fila;Destino;Rubro;Moneda;Importe;Importe de entrada;Diferencia con la entrada;Fecha;Concepto;Detalle;Estado en la planilla;Motivo;Revisar;Cuota\r\n");
         foreach (var x in r.Filas)
-            sb.Append(string.Join(';', T(x.Hoja), x.Fila, x.Destino, x.Rubro, x.Moneda, N(x.Importe), F(x.Fecha), T(x.Concepto), T(x.Detalle),
+            sb.Append(string.Join(';', T(x.Hoja), x.Fila, x.Destino, x.Rubro, x.Moneda, N(x.Importe), N(x.ImporteEntrada), T(x.Observacion), F(x.Fecha), T(x.Concepto), T(x.Detalle),
                 T(x.EstadoPlanilla), T(x.Motivo), x.Revisar ? "Sí" : "", x.CuotaNumero)).Append("\r\n");
         sb.Append("\r\nDefectos de la planilla\r\nHoja;Fila;Columna;Tipo;Detalle\r\n");
         foreach (var d in r.Defectos)
             sb.Append(string.Join(';', T(d.Hoja), d.Fila, T(d.Columna), T(d.Tipo), T(d.Mensaje))).Append("\r\n");
-        sb.Append("\r\nControl de totales\r\nHoja;Moneda;Calculado;Planilla;Diferencia\r\n");
+        sb.Append("\r\nControl de totales\r\nHoja;Moneda;Importado;Planilla;Diferencia;Entrada (informativo)\r\n");
         foreach (var h in r.Hojas.Where(h => h.Importable))
             foreach (var (m, t) in new[] { ("ARS", h.Ars!), ("USD", h.Usd!) })
-                sb.Append(string.Join(';', T(h.Nombre), m, N(t.Calculado), N(t.Planilla), N(t.Diferencia))).Append("\r\n");
+                sb.Append(string.Join(';', T(h.Nombre), m, N(t.Calculado), N(t.Planilla), N(t.Diferencia), N(t.Entrada))).Append("\r\n");
         if (r.ParesCambio.Count > 0)
         {
             sb.Append("\r\nPosibles cambios de moneda (Financiamiento ARS + Salidas bancarias USD)\r\nFecha;Fila Financiamiento;Fila Salidas bancarias;ARS;USD;TC\r\n");

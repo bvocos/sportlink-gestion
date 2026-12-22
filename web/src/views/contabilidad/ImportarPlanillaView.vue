@@ -224,16 +224,18 @@ const efecto = computed(() => {
               <span v-for="d in DESTINOS.filter(x => data.conteos[x])" :key="d" class="mr-2">{{ ETIQUETAS_DESTINO[d] }}: {{ data.conteos[d] }}</span>
             </template>
           </Column>
-          <Column header="Control ARS (recalculado / planilla / dif.)">
+          <Column header="Control ARS (importado / planilla / dif.)">
             <template #body="{ data }">
               <template v-if="data.ars">{{ formatMoneda(data.ars.calculado, 'ARS') }} / {{ formatMoneda(data.ars.planilla, 'ARS') }} /
                 <strong :class="{ 'text-red-600': data.ars.diferencia }">{{ formatMoneda(data.ars.diferencia, 'ARS') }}</strong></template>
+              <div v-if="data.ars && data.ars.entrada != null && data.ars.entrada !== data.ars.calculado" class="text-xs text-color-secondary">Entrada (informativo): {{ formatMoneda(data.ars.entrada, 'ARS') }}</div>
             </template>
           </Column>
-          <Column header="Control USD (recalculado / planilla / dif.)">
+          <Column header="Control USD (importado / planilla / dif.)">
             <template #body="{ data }">
               <template v-if="data.usd">{{ formatMoneda(data.usd.calculado, 'USD') }} / {{ formatMoneda(data.usd.planilla, 'USD') }} /
                 <strong :class="{ 'text-red-600': data.usd.diferencia }">{{ formatMoneda(data.usd.diferencia, 'USD') }}</strong></template>
+              <div v-if="data.usd && data.usd.entrada != null && data.usd.entrada !== data.usd.calculado" class="text-xs text-color-secondary">Entrada (informativo): {{ formatMoneda(data.usd.entrada, 'USD') }}</div>
             </template>
           </Column>
         </DataTable>
@@ -271,7 +273,10 @@ const efecto = computed(() => {
           <Column header="Rubro"><template #body="{ data }">{{ ETIQUETAS_RUBRO[data.rubro as keyof typeof ETIQUETAS_RUBRO] }}</template></Column>
           <Column header="Fecha" sortable sort-field="fecha"><template #body="{ data }">{{ formatFecha(data.fecha) }}</template></Column>
           <Column header="Importe" class="text-right">
-            <template #body="{ data }">{{ data.moneda ? formatMoneda(data.importe, data.moneda) : '' }}</template>
+            <template #body="{ data }">
+              {{ data.moneda ? formatMoneda(data.importe, data.moneda) : '' }}
+              <div v-if="data.observacion" class="text-xs text-color-secondary">{{ data.observacion }}</div>
+            </template>
           </Column>
           <Column field="concepto" header="Concepto" />
           <Column field="estadoPlanilla" header="Estado en la planilla" />

@@ -220,7 +220,7 @@ public sealed class ImportadorPlanillaRulesTests
     [Fact]
     public void Defectos_TotalesPisadosOFaltantes_FlujoSinFormula_DatosSinEncabezado_YArribaDelEncabezado()
     {
-        var (_, _, defectos) = Leer(new PlanillaSintetica()
+        var (_, filasVc, defectos) = Leer(new PlanillaSintetica()
             .Fila("Ventas confirmadas", (RolColumna.Cliente, "A"), (RolColumna.Fecha, D), (RolColumna.ImporteUsd, 27_104m), (RolColumna.Moneda, "USD"),
                 (RolColumna.TotalUsd, new Manual(11_512m)), (RolColumna.Estado, "Cobrado"))
             .Fila("Ventas confirmadas", (RolColumna.Cliente, "B"), (RolColumna.Fecha, D), (RolColumna.ImporteUsd, 10m), (RolColumna.TotalArs, new Manual(null)),
@@ -229,7 +229,13 @@ public sealed class ImportadorPlanillaRulesTests
             .Ajustar("Financiamiento", ws => ws.Cell("O4").Value = "DUDA")
             .Ajustar("Gastos importación", ws => { ws.Cell("C2").Value = "Garantía"; ws.Cell("D2").Value = 500; })
             .Ajustar(PlanillaHojas.HojaFlujo, ws => ws.Cell("D8").Value = 123));
-        Assert.Contains(defectos, d => d.Tipo == PlanillaInterpretacion.PisadoAMano && d.Hoja == "Ventas confirmadas" && d.Fila == 4 && d.Columna == "N");
+        // Total tipeado a mano distinto de la entrada: informativo, no defecto de importe.
+        Assert.Contains(defectos, d => d.Tipo == PlanillaInterpretacion.TotalDistintoVenta && d.Hoja == "Ventas confirmadas" && d.Fila == 4 && d.Columna == "N"
+            && d.Mensaje.StartsWith("venta USD 27.104, cobrado USD 11.512"));
+        Assert.DoesNotContain(defectos, d => d.Tipo == PlanillaInterpretacion.PisadoAMano && d.Hoja == "Ventas confirmadas");
+        var cobrada = filasVc.Single(f => f.Hoja == "Ventas confirmadas" && f.Fila == 4);
+        Assert.Equal([new MontoFila(MonedaCaja.USD, 11_512m)], cobrada.Montos);
+        Assert.Equal([new MontoFila(MonedaCaja.USD, 27_104m)], cobrada.MontosEntrada!);
         Assert.Contains(defectos, d => d.Tipo == PlanillaInterpretacion.TotalArsFaltante && d.Hoja == "Ventas confirmadas" && d.Fila == 5);
         Assert.Contains(defectos, d => d.Tipo == PlanillaInterpretacion.FlujoSinFormula && d.Fila == 8 && d.Columna == "D");
         Assert.Single(defectos, d => d.Tipo == PlanillaInterpretacion.FlujoSinFormula);
@@ -240,7 +246,7 @@ public sealed class ImportadorPlanillaRulesTests
     // ── Control de totales ────────────────────────────────────────────────────
 
     [Fact]
-    public void ControlDeTotales_CoincideConLaPlanilla_YDetectaUnaDiferenciaSembrada()
+    public void ControlDeTotales_CoincideConLaPlanilla_YUnTotalTipeadoManda()
     {
         var limpia = new PlanillaSintetica()
             .Movimiento("Salidas bancarias", D, "Macro", "USD", usd: 35_440m, estado: "Pagada")
@@ -256,8 +262,21 @@ public sealed class ImportadorPlanillaRulesTests
         var (l2, f2, d2) = Leer(sembrada);
         var h2 = l2.Hojas.Single(x => x.Nombre == "Salidas bancarias");
         Assert.Equal(35_000m, h2.TotalUsdPlanilla);
-        Assert.Equal(35_440m, f2.Single().Montos.Single().Importe);
-        Assert.Contains(d2, d => d.Tipo == PlanillaInterpretacion.PisadoAMano && d.Columna == "K");
+        // Se importa lo que la planilla suma en su flujo (el total tipeado); la entrada queda informativa.
+        Assert.Equal(35_000m, f2.Single().Montos.Single().Importe);
+        Assert.Equal(35_440m, f2.Single().MontosEntrada!.Single().Importe);
+        Assert.Contains(d2, d => d.Tipo == PlanillaInterpretacion.TotalDistintoImporte && d.Columna == "K" && d.Mensaje.StartsWith("importe USD 35.440, pagado USD 35.000"));
+        Assert.DoesNotContain(d2, d => d.Tipo == PlanillaInterpretacion.PisadoAMano);
+    }
+
+    [Fact]
+    public void Observacion_MuestraEntradaYTotal_SegunHojaYEstado()
+    {
+        var vc = PlanillaHojas.Importables.Single(h => h.Nombre == "Ventas confirmadas");
+        var gastos = PlanillaHojas.Importables.Single(h => h.Nombre == "Gastos operativos");
+        Assert.Equal("venta USD 27.104, cobrado USD 11.512", PlanillaInterpretacion.Observacion(vc, EstadoFila.Hecho, "venta", 27_104m, 11_512m, MonedaCaja.USD));
+        Assert.Equal("venta USD 6.100, a cobrar USD 850", PlanillaInterpretacion.Observacion(vc, EstadoFila.Pendiente, "venta", 6_100m, 850m, MonedaCaja.USD));
+        Assert.Equal("importe ARS 1.000,5, pagado ARS 900", PlanillaInterpretacion.Observacion(gastos, EstadoFila.Hecho, "importe", 1_000.5m, 900m, MonedaCaja.ARS));
     }
 
     // ── Texto, códigos y archivo ──────────────────────────────────────────────

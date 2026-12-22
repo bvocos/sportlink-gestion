@@ -45,9 +45,14 @@ export interface FilaReporte {
   cuotaId: string | null
   cuotaNumero: number | null
   clienteId: string | null
+  /** Lo que dan las columnas de entrada (importe de venta, USD × TC): informativo, la partida usa el total. */
+  importeEntrada?: number | null
+  /** "venta USD 27.104, cobrado USD 11.512" cuando el total de la planilla difiere de la entrada. */
+  observacion?: string | null
 }
 
-export interface TotalMoneda { calculado: number; planilla: number; diferencia: number }
+/** calculado: lo que se importa (los totales de la planilla). entrada: lo que suman las columnas de entrada, informativo. */
+export interface TotalMoneda { calculado: number; planilla: number; diferencia: number; entrada?: number | null }
 
 export interface HojaReporte {
   nombre: string
@@ -135,7 +140,7 @@ export function filtrarFilas(filas: FilaReporte[], filtro: FiltroFilas) {
     (!filtro.hoja || f.hoja === filtro.hoja)
     && (!filtro.destino || f.destino === filtro.destino)
     && (!filtro.lista || enLista(f, filtro.lista))
-    && (!texto || normalizar(`${f.concepto} ${f.detalle ?? ''} ${f.motivo ?? ''} ${f.clave}`).includes(texto)))
+    && (!texto || normalizar(`${f.concepto} ${f.detalle ?? ''} ${f.motivo ?? ''} ${f.observacion ?? ''} ${f.clave}`).includes(texto)))
 }
 
 export function contarLista(filas: FilaReporte[], lista: Lista) {

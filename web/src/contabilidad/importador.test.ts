@@ -102,3 +102,11 @@ describe('acceso y archivo', () => {
     expect(validarArchivo({ name: 'planilla.xlsx', size: 11 * 1024 * 1024 })).toContain('10 MB')
   })
 })
+
+describe('importe de entrada informativo', () => {
+  it('el filtro de texto encuentra la diferencia entre venta y cobrado', () => {
+    const conDiferencia = fila({ fila: 9, hoja: 'Ventas confirmadas', importe: 11_512, importeEntrada: 27_104, observacion: 'venta USD 27.104, cobrado USD 11.512' })
+    expect(filtrarFilas([...filas, conDiferencia], { texto: 'cobrado usd 11.512' }).map(f => f.fila)).toEqual([9])
+    expect(filtrarFilas(filas, { texto: 'cobrado' })).toHaveLength(0)
+  })
+})
