@@ -728,6 +728,9 @@ namespace Api.Migrations
                     b.Property<Guid?>("ClienteId")
                         .HasColumnType("uuid");
 
+                    b.Property<decimal?>("Comision")
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<string>("Concepto")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -761,6 +764,9 @@ namespace Api.Migrations
                     b.Property<DateOnly?>("FechaReal")
                         .HasColumnType("date");
 
+                    b.Property<Guid?>("GrupoCambioId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("ImportacionId")
                         .HasColumnType("uuid");
 
@@ -768,6 +774,9 @@ namespace Api.Migrations
                         .HasColumnType("decimal(18,2)");
 
                     b.Property<decimal?>("ImporteUsd")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal?>("ImporteVenta")
                         .HasColumnType("decimal(18,2)");
 
                     b.Property<string>("Moneda")
@@ -806,6 +815,9 @@ namespace Api.Migrations
                     b.HasIndex("ClienteId");
 
                     b.HasIndex("CuotaId");
+
+                    b.HasIndex("GrupoCambioId")
+                        .HasFilter("\"GrupoCambioId\" IS NOT NULL");
 
                     b.HasIndex("ImportacionId");
 

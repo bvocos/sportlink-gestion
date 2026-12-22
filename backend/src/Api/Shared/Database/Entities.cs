@@ -27,7 +27,9 @@ public enum TipoPartida { Ingreso, Egreso }
 public enum RubroPartida
 {
     Financiamiento, CobroVenta, VentaProyectada,
-    GastoImportacion, SalidaBancaria, GastoOperativo, Impuesto, OtroEgreso
+    GastoImportacion, SalidaBancaria, GastoOperativo, Impuesto, OtroEgreso,
+    /// <summary>Una pata de un cambio de moneda (Fase 3a). Su Tipo se guarda explícito: no se deriva del rubro.</summary>
+    CambioMoneda
 }
 /// <summary>"Vencida" no se guarda: es una Pendiente con fecha anterior a hoy.</summary>
 public enum EstadoPartida { Pendiente, Realizada, Anulada }
@@ -393,7 +395,7 @@ public sealed class Partida : AuditableEntity, ISucursalScoped
 {
     public Guid SucursalId { get; set; } public Sucursal Sucursal { get; set; } = null!;
     public RubroPartida Rubro { get; set; }
-    /// <summary>Derivado del rubro; se guarda como columna para consultar.</summary>
+    /// <summary>Derivado del rubro (F-04), salvo en las patas de un cambio de moneda, donde se guarda explícito.</summary>
     public TipoPartida Tipo { get; set; }
     /// <summary>Fecha prevista.</summary>
     public DateOnly Fecha { get; set; }
@@ -415,6 +417,12 @@ public sealed class Partida : AuditableEntity, ISucursalScoped
     public Guid? CuotaId { get; set; }
     public Guid? ImportacionId { get; set; }
     public Guid? ClienteId { get; set; }
+    /// <summary>Informativo (Fase 3a), en USD como la planilla: importe de la venta en un cobro con comisión. Solo CobroVenta y VentaProyectada.</summary>
+    public decimal? ImporteVenta { get; set; }
+    /// <summary>Informativo, en USD: venta − pagado al proveedor (Ventas confirmadas!Comision). No cambia el flujo.</summary>
+    public decimal? Comision { get; set; }
+    /// <summary>Las dos patas de un cambio de moneda comparten este id (rubro CambioMoneda).</summary>
+    public Guid? GrupoCambioId { get; set; }
     /// <summary>Clave del importador de la planilla (Fase 2). Única por sucursal.</summary>
     public string? ExternalKey { get; set; }
 }

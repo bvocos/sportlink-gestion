@@ -276,6 +276,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, IHttpCo
         // Un movimiento de Caja concilia a lo sumo una partida.
         p.HasIndex(x => x.MovimientoCajaId).IsUnique().HasFilter("\"MovimientoCajaId\" IS NOT NULL");
         p.HasIndex(x => x.CuotaId);
+        p.Property(x => x.ImporteVenta).HasColumnType("decimal(18,2)");
+        p.Property(x => x.Comision).HasColumnType("decimal(18,2)");
+        p.HasIndex(x => x.GrupoCambioId).HasFilter("\"GrupoCambioId\" IS NOT NULL");
         p.HasOne(x => x.Sucursal).WithMany().HasForeignKey(x => x.SucursalId).OnDelete(DeleteBehavior.Restrict);
         p.HasOne<MovimientoCaja>().WithMany().HasForeignKey(x => x.MovimientoCajaId).OnDelete(DeleteBehavior.SetNull);
         p.HasOne<Venta>().WithMany().HasForeignKey(x => x.VentaId).OnDelete(DeleteBehavior.SetNull);
