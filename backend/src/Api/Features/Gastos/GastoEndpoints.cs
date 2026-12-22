@@ -41,8 +41,20 @@ public static class GastoEndpoints
         return Results.Ok(new { items, total, totalImporte, page, pageSize, totalPages = (int)Math.Ceiling(total / (double)pageSize) });
     }
 
+    public const string GastosEnContabilidad = "Los gastos ahora se cargan en Contabilidad → Partidas";
+
+    /// <summary>
+    /// Con la sucursal en Contabilidad (Fase 3b) los gastos se cargan como partidas: el alta, la edición y la baja responden 409.
+    /// Los GET siguen para ver el histórico. Con el flag apagado (Buenos Aires, producción) todo funciona como siempre.
+    /// </summary>
+    private static async Task<IResult?> BloqueoContabilidad(ClaimsPrincipal user, AppDbContext db, CancellationToken ct) =>
+        user.SucursalId() is { } s && await SucursalConfigService.UsaContabilidad(db, s, ct)
+            ? Results.Conflict(new { message = GastosEnContabilidad })
+            : null;
+
     private static async Task<IResult> Create(GastoRequest request, ClaimsPrincipal currentUser, AppDbContext db, CancellationToken ct)
     {
+        if (await BloqueoContabilidad(currentUser, db, ct) is { } bloqueo) return bloqueo;
         var errors = Validate(request); if (errors.Count > 0) return Results.ValidationProblem(errors);
         var sucursalId = currentUser.SucursalId();
         if (!sucursalId.HasValue)
@@ -53,6 +65,7 @@ public static class GastoEndpoints
 
     private static async Task<IResult> Update(Guid id, GastoRequest request, ClaimsPrincipal currentUser, AppDbContext db, CancellationToken ct)
     {
+        if (await BloqueoContabilidad(currentUser, db, ct) is { } bloqueo) return bloqueo;
         var errors = Validate(request); if (errors.Count > 0) return Results.ValidationProblem(errors);
         var gasto = await VisibleByIdQuery(db.Gastos, currentUser, id).SingleOrDefaultAsync(ct); if (gasto is null) return Results.NotFound();
         Apply(gasto, request); await db.SaveChangesAsync(ct); return Results.Ok(gasto);
@@ -60,6 +73,7 @@ public static class GastoEndpoints
 
     private static async Task<IResult> Delete(Guid id, ClaimsPrincipal currentUser, AppDbContext db, CancellationToken ct)
     {
+        if (await BloqueoContabilidad(currentUser, db, ct) is { } bloqueo) return bloqueo;
         var gasto = await VisibleByIdQuery(db.Gastos, currentUser, id).SingleOrDefaultAsync(ct); if (gasto is null) return Results.NotFound();
         db.Gastos.Remove(gasto); await db.SaveChangesAsync(ct); return Results.NoContent();
     }

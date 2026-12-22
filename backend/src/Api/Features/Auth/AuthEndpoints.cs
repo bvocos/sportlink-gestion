@@ -64,7 +64,8 @@ public static class AuthEndpoints
         usaPedidos,
         usaSeguimientoPresupuestos,
         usaContabilidad,
-        importadorPlanillaHabilitado = Contabilidad.Importador.ImportadorPlanillaEndpoints.Habilitado(configuration)
+        importadorPlanillaHabilitado = Contabilidad.Importador.ImportadorPlanillaEndpoints.Habilitado(configuration),
+        migracionGastosHabilitada = Contabilidad.MigracionGastos.Habilitado(configuration)
         });
     }
 
