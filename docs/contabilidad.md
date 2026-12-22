@@ -13,7 +13,7 @@ Reemplaza la planilla "SPORTLINK | Flujo de Fondos" para una sucursal. Arranca p
   - el saldo con ventas proyectadas;
   - el estado SIN CAJA / MÍNIMO / OK, por moneda;
   - los indicadores y el panel de vencidos.
-- **Fórmulas y enlaces:** cómo se calcula cada número, de dónde sale y a qué hoja y columna de la planilla corresponde. El catálogo completo (F-01 a F-20) está en esa pantalla y en el ⓘ de cada columna. Este documento no lo repite. El código fuente es `backend/src/Api/Features/Contabilidad/FormulasContables.cs`.
+- **Fórmulas y enlaces:** cómo se calcula cada número, de dónde sale y a qué hoja y columna de la planilla corresponde. El catálogo completo (F-01 a F-22) está en esa pantalla y en el ⓘ de cada columna. Este documento no lo repite. El código fuente es `backend/src/Api/Features/Contabilidad/FormulasContables.cs`.
 - **Configuración:** el mínimo de caja de cada moneda.
 
 Los datos reales salen de Caja. Ventas, Cuotas y Caja no cambian: el módulo solo lee de ellos y no carga nada dos veces.
@@ -35,7 +35,7 @@ Con el flag apagado, todo `/api/contabilidad/*` responde 404 y el menú no apare
 - **Hoy:** lo real hasta ahora más lo previsto para hoy que todavía no se realizó.
 - **Días futuros:** solo lo previsto, que son las partidas pendientes y las cuotas con saldo (en dólares, por vencimiento).
 - **Vencidos:** lo previsto con fecha pasada que no se realizó no suma. Aparece en el panel de vencidos, salvo que se elija "Sumar lo vencido en hoy".
-- **Saldo inicial:** sale de Caja (todo lo anterior al primer día del rango). No se tipea.
+- **Saldo inicial:** sale de Caja (todo lo anterior al primer día del rango). No se tipea. Si el rango empieza en el futuro, es Caja de hoy más el previsto neto entre hoy y el día anterior a "desde", con la misma regla de vencidos (F-13).
 
 ## Decisiones tomadas
 
@@ -54,10 +54,10 @@ Con el flag apagado, todo `/api/contabilidad/*` responde 404 y el menú no apare
 - **Candidatos para conciliar:**
   - misma moneda;
   - mismo tipo (ingreso con ingreso, egreso con retiro);
-  - mismo importe;
+  - mismo importe, con un centavo de tolerancia (para otro importe hace falta "Conciliar con diferencia", ver Fase 3a);
   - hasta 7 días antes o después;
   - sin conciliar;
-  - sin transferencias entre cajas.
+  - las transferencias entre cajas solo con una pata de cambio de moneda, y una pata solo con una transferencia.
 - **"Próximos 7 días":** va de hoy a hoy + 6.
 - **El "equivalente en la planilla" de cada fórmula:**
   - Indica hoja y columna cuando la planilla tiene un equivalente directo.
@@ -198,9 +198,70 @@ Carga las partidas de San Francisco desde la planilla "SPORTLINK | Flujo de Fond
 - **Importe de las partidas:** el total que la planilla cuenta en su flujo (Total ARS / Total USD), aunque esté tipeado a mano (decisión de Bruno, 22/12/2026). La columna de entrada queda informativa.
 - **La planilla real nunca entra al repo:** `*.xlsx` y el CSV de análisis están en `.gitignore`.
 - **Librería de lectura:** ClosedXML 0.105.1 (MIT).
+- **Comisión de cobro (Fase 3a):** se guarda en la partida del cobro (importe de venta y comisión, en USD). La huella solo los incluye cuando la fila tiene comisión, así las partidas importadas antes no aparecen como cambiadas.
+- **Pares de cambio:** se informan y, si las dos partidas ya existen, se unen desde el reporte con un botón y confirmación. Nunca solos.
+
+## Fase 3a: comisión, cambio de moneda y retoques
+
+Migración aditiva `20261222150224_AddComisionYCambioMoneda`: agrega a `Partidas` las columnas nulas `ImporteVenta`, `Comision` y `GrupoCambioId`, más un índice filtrado sobre `GrupoCambioId`. Al bajarla se borran las tres columnas y el índice.
+
+### Comisión de un cobro (F-21)
+
+- Solo en cobros de ventas y ventas proyectadas. Son dos datos informativos en USD: **importe de venta** y **comisión**. No cambian el flujo, que sigue contando lo cobrado.
+- **Regla, como en la planilla:** Ventas confirmadas!H = F − G, es decir importe de venta menos importe pagado al proveedor. Se guarda como un dato propio y no se deriva del importe de la partida.
+- **Validaciones:** no negativa, no sin importe de venta, no mayor que la venta.
+- **Importador:**
+  - Las completa solo en las filas que tienen comisión: pagado cargado y menor que la venta.
+  - Una fila liquidada en pesos deja la comisión en USD, como la planilla.
+  - Al reimportar se actualizan solo en partidas pendientes sin tocar, con la misma regla de huella.
+- **Pantalla:**
+  - Diálogo de partida con los dos campos.
+  - Columnas opcionales "Importe de venta" y "Comisión", ordenables.
+  - Total de comisiones del filtro (sin anuladas).
+  - En el detalle de una celda: "venta X, cobrado Y, comisión Z".
+- **En develop:** las 6 filas de la planilla real con comisión (total USD 2.665) hoy no tienen partida. Cinco son hechos sin movimiento de Caja y la fila 20 no tiene estado. La comprobación con datos reales queda para la Fase 3b, cuando esas filas tengan partida.
+
+### Cambio de moneda (F-22)
+
+- **Rubro nuevo "Cambio de moneda":** una operación con dos patas que comparten `GrupoCambioId` y cotización.
+  - Sale: egreso en la moneda que sale.
+  - Entra: ingreso en la otra moneda.
+- Cada pata guarda su tipo. El rubro no tiene tipo fijo.
+- **Previsto:** las dos patas van a la columna "Cambio de moneda y transferencias", con signo (ingreso +, egreso −), cada una en su moneda. El real no cambia: sigue saliendo de las transferencias de Caja.
+- **Diálogo "Cambio de moneda":** fecha, lo que sale y lo que entra.
+  - La cotización implícita se valida con las mismas reglas que "Transferir" en Caja (`CuentasCajaService.CalcularTransferencia`).
+  - Las dos patas se graban en una sola transacción.
+- **Unir dos partidas existentes como cambio:**
+  - dos pendientes, sin conciliar;
+  - de monedas distintas y sentidos opuestos;
+  - con confirmación.
+  - Conservan fecha, moneda, importe y tipo. Si alguna tenía comisión, se borra. Queda en la auditoría.
+- **Conciliación:**
+  - Una pata solo con una pata de transferencia entre cajas (misma moneda, mismo sentido, mismo importe, ±7 días).
+  - Una partida normal nunca con una transferencia.
+  - Desconciliar, anular o eliminar una pata actúa solo sobre esa pata. La pantalla lo avisa.
+- **Lo que no se puede:**
+  - cargar una pata suelta por el alta normal;
+  - mover una partida al rubro, o sacarla de él, editándola;
+  - cambiar el importe o la moneda de una pata. Se anula el cambio y se carga de nuevo.
+- **Importador:** los pares Financiamiento ARS + Salidas bancarias USD del reporte tienen un botón "Unir como cambio", habilitado cuando las dos partidas existen. Nunca se unen solos.
+
+### Retoques
+
+- **CSV de partidas:**
+  - Las celdas de texto que empiezan con `=`, `+`, `-` o `@` (también tabulador o retorno) llevan un apóstrofo adelante, para que Excel no las tome como fórmula.
+  - La función es la misma que usa el CSV del importador (`Shared/Common/CsvSeguro.cs`).
+  - Suma las columnas "Importe de venta (USD)" y "Comisión (USD)".
+- **Saldo inicial de un rango futuro:** Caja de hoy + previsto neto entre hoy y el día anterior a "desde", con la misma regla de vencidos. El saldo de un día es el mismo se mire desde hoy o desde ese rango.
+- **Conciliar con diferencia:**
+  - Conciliar exige importes iguales (tolerancia de un centavo).
+  - Para otro importe hay un diálogo aparte con advertencia, que manda `permitirDiferencia: true`.
+  - Deja en la nota "Conciliada con diferencia de X (partida A, Caja B)" y un registro de auditoría con los dos importes.
 
 ## Puntos abiertos
 
-- **Gastos:** falta decidir cómo se integran al flujo, ya sea con un movimiento de Caja o como partida, sin cargarlos dos veces. Hasta entonces quedan como fila informativa.
-- **Comisión de un cobro (Ventas confirmadas!H):** el sistema no la calcula en esta fase y no tiene fórmula en el catálogo.
+- **Gastos:** falta decidir cómo se integran al flujo, ya sea con un movimiento de Caja o como partida, sin cargarlos dos veces. Hasta entonces quedan como fila informativa (Fase 3b).
+- **Comisiones con datos reales:** se verifican en la Fase 3b, cuando las filas de Ventas confirmadas con comisión tengan partida. Además:
+  - la fila 20 no tiene estado y se omite;
+  - las filas 9 y 10 se liquidaron en pesos y su comisión queda en USD.
 - **Links del detalle de una celda:** van a Ventas o Cuotas en general, no a la venta o cuota puntual. Esas pantallas no tienen una ruta de detalle y en esta fase no se crean.
