@@ -57,9 +57,12 @@ public static class ContabilidadEndpoints
         g.MapGet("/partidas/{id:guid}/candidatos-caja", Candidatos).RequirePermiso("contabilidad", "conciliar");
         g.MapPost("/partidas/{id:guid}/conciliar", Conciliar).RequirePermiso("contabilidad", "conciliar");
         g.MapPost("/partidas/{id:guid}/desconciliar", Desconciliar).RequirePermiso("contabilidad", "conciliar");
+        // Escribe en Caja: además de conciliar pide caja.crear (y caja.moverBanco en una caja de banco), en el handler.
+        g.MapPost("/partidas/{id:guid}/registrar-caja", RegistrarEnCaja.Registrar).RequirePermiso("contabilidad", "conciliar");
         g.MapGet("/config", GetConfig).RequirePermiso("contabilidad", "ver");
         g.MapPut("/config", PutConfig).RequirePermiso("contabilidad", "configurar");
         g.MapImportadorPlanilla();
+        g.MapMigracionGastos();
     }
 
     private static async ValueTask<object?> RequireContabilidadActiva(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
@@ -82,7 +85,7 @@ public static class ContabilidadEndpoints
     public const string NoSeCambiaRubroCambio = "Una partida no entra ni sale del rubro Cambio de moneda editándola: usá \"Cambio de moneda\" o \"Unir como cambio\".";
 
     /// <summary>Registro explícito en la auditoría para acciones que no son un simple cambio de campos.</summary>
-    private static void Auditar(AppDbContext db, ClaimsPrincipal user, string accion, string entidadId, object detalle)
+    internal static void Auditar(AppDbContext db, ClaimsPrincipal user, string accion, string entidadId, object detalle)
     {
         db.RegistrosAuditoria.Add(new RegistroAuditoria
         {
@@ -104,14 +107,14 @@ public static class ContabilidadEndpoints
         var h = hasta ?? hoy.AddDays(180);
         if (d > h) return Invalido("desde", "La fecha desde no puede ser posterior a la fecha hasta.");
         if (h.DayNumber - d.DayNumber > MaxDiasRango) return Invalido("hasta", $"El rango no puede superar {MaxDiasRango} días.");
-        var (r, gastos) = await FlujoDiarioService.Calcular(db, user, user.SucursalId()!.Value, d, h, incluirVencidosEnHoy, hoy, ct);
+        var (r, fuera) = await FlujoDiarioService.Calcular(db, user, user.SucursalId()!.Value, d, h, incluirVencidosEnHoy, hoy, ct);
         return Results.Ok(new
         {
             desde = d, hasta = h, hoy, incluirVencidosEnHoy,
             columnas = FormulasContables.Columnas,
             indicadores = FormulasContables.Indicadores,
             resumen = new { ars = r.Ars, usd = r.Usd },
-            gastosRegistrados = new { gastos.Importe, gastos.Cantidad, formulaId = "F-19", leyenda = "Gastos registrados (no pasan por Caja)" },
+            registrosFueraDeCaja = new { fuera.Cantidad, fuera.Ars, fuera.Usd, formulaId = "F-19", leyenda = "Registros fuera de Caja (no suman a ningún saldo)" },
             filas = r.Filas.Select(f => new { f.Fecha, f.EsHoy, f.EsReal, f.Tramo, ars = MonedaDto(f.Ars), usd = MonedaDto(f.Usd) })
         });
     }
@@ -157,24 +160,28 @@ public static class ContabilidadEndpoints
 
     // ── Partidas ──────────────────────────────────────────────────────────────
 
-    private static object PartidaDto(Partida p, DateOnly hoy) => new
+    internal static object PartidaDto(Partida p, DateOnly hoy) => new
     {
         p.Id, p.Rubro, rubroEtiqueta = PartidaRules.Etiqueta(p.Rubro), p.Tipo, p.Fecha, p.Concepto, p.Detalle, p.Nota,
         p.Moneda, p.Importe, p.Cotizacion, p.ImporteUsd, p.Estado,
-        vencida = PartidaRules.EstaVencida(p.Estado, p.MovimientoCajaId, p.Fecha, hoy),
+        vencida = PartidaRules.EstaVencida(p.Estado, p.MovimientoCajaId, p.Fecha, hoy, p.FueraDeCaja),
         p.MovimientoCajaId, p.FechaReal, p.VentaId, p.CuotaId, p.ImportacionId, p.ClienteId, p.ExternalKey, p.CreatedAt, p.UpdatedAt,
-        p.ImporteVenta, p.Comision, p.GrupoCambioId
+        p.ImporteVenta, p.Comision, p.GrupoCambioId,
+        fueraDeCaja = PartidaRules.EsRegistroFueraDeCaja(p.Estado, p.MovimientoCajaId, p.FueraDeCaja)
     };
 
+    /// <param name="fueraDeCaja">true: solo registros fuera de Caja (F-19); false: sin ellos; null: todo.</param>
     private static IQueryable<Partida> Filtrar(IQueryable<Partida> q, DateOnly hoy, RubroPartida? rubro, string? estado,
-        DateOnly? desde, DateOnly? hasta, MonedaCaja? moneda, string? buscar)
+        DateOnly? desde, DateOnly? hasta, MonedaCaja? moneda, string? buscar, bool? fueraDeCaja = null)
     {
         if (rubro.HasValue) q = q.Where(x => x.Rubro == rubro.Value);
         if (moneda.HasValue) q = q.Where(x => x.Moneda == moneda.Value);
         if (desde.HasValue) q = q.Where(x => x.Fecha >= desde.Value);
         if (hasta.HasValue) q = q.Where(x => x.Fecha <= hasta.Value);
+        if (fueraDeCaja == true) q = q.Where(x => x.FueraDeCaja && x.Estado == EstadoPartida.Realizada && x.MovimientoCajaId == null);
+        else if (fueraDeCaja == false) q = q.Where(x => !(x.FueraDeCaja && x.Estado == EstadoPartida.Realizada && x.MovimientoCajaId == null));
         if (string.Equals(estado, "Vencida", StringComparison.OrdinalIgnoreCase))
-            q = q.Where(x => (x.Estado == EstadoPartida.Pendiente || x.Estado == EstadoPartida.Realizada && x.MovimientoCajaId == null) && x.Fecha < hoy);
+            q = q.Where(x => (x.Estado == EstadoPartida.Pendiente || x.Estado == EstadoPartida.Realizada && x.MovimientoCajaId == null && !x.FueraDeCaja) && x.Fecha < hoy);
         else if (Enum.TryParse<EstadoPartida>(estado, true, out var e)) q = q.Where(x => x.Estado == e);
         var texto = buscar?.Trim();
         if (!string.IsNullOrEmpty(texto))
@@ -199,22 +206,24 @@ public static class ContabilidadEndpoints
 
     private static async Task<IResult> ListPartidas(ClaimsPrincipal user, AppDbContext db, CancellationToken ct,
         RubroPartida? rubro = null, string? estado = null, DateOnly? desde = null, DateOnly? hasta = null, MonedaCaja? moneda = null,
-        string? buscar = null, string? orden = null, bool desc = false, int page = 1, int pageSize = 50)
+        string? buscar = null, string? orden = null, bool desc = false, int page = 1, int pageSize = 50, bool? fueraDeCaja = null)
     {
         if (!EstadoValido(estado)) return Invalido("estado", "El estado no es válido.");
         if (desde > hasta) return Invalido("desde", "La fecha desde no puede ser posterior a la fecha hasta.");
         page = Math.Max(page, 1); pageSize = Math.Clamp(pageSize == 0 ? 50 : pageSize, 1, 200);
         var hoy = FechaArgentina.Hoy();
-        var q = Filtrar(db.Partidas.AsNoTracking().WhereVisibleParaUsuario(user), hoy, rubro, estado, desde, hasta, moneda, buscar);
+        var q = Filtrar(db.Partidas.AsNoTracking().WhereVisibleParaUsuario(user), hoy, rubro, estado, desde, hasta, moneda, buscar, fueraDeCaja);
         var total = await q.CountAsync(ct);
-        // Totales por moneda y tipo, sin las anuladas (no suman en ningún lado).
-        var totales = await q.Where(x => x.Estado != EstadoPartida.Anulada).GroupBy(x => new { x.Moneda, x.Tipo })
-            .Select(g => new { g.Key.Moneda, g.Key.Tipo, Importe = g.Sum(x => x.Importe), Cantidad = g.Count() }).ToListAsync(ct);
-        object Totales(MonedaCaja m) => new
+        // Totales por moneda y tipo, sin las anuladas (no suman en ningún lado). Los registros fuera de Caja (F-19)
+        // van en un renglón aparte: nunca se suman a los ingresos y egresos.
+        var totales = await q.Where(x => x.Estado != EstadoPartida.Anulada)
+            .GroupBy(x => new { x.Moneda, x.Tipo, Fuera = x.FueraDeCaja && x.Estado == EstadoPartida.Realizada && x.MovimientoCajaId == null })
+            .Select(g => new { g.Key.Moneda, g.Key.Tipo, g.Key.Fuera, Importe = g.Sum(x => x.Importe), Cantidad = g.Count() }).ToListAsync(ct);
+        object Totales(MonedaCaja m, bool fuera) => new
         {
-            ingresos = totales.Where(x => x.Moneda == m && x.Tipo == TipoPartida.Ingreso).Sum(x => x.Importe),
-            egresos = totales.Where(x => x.Moneda == m && x.Tipo == TipoPartida.Egreso).Sum(x => x.Importe),
-            cantidad = totales.Where(x => x.Moneda == m).Sum(x => x.Cantidad)
+            ingresos = totales.Where(x => x.Moneda == m && x.Fuera == fuera && x.Tipo == TipoPartida.Ingreso).Sum(x => x.Importe),
+            egresos = totales.Where(x => x.Moneda == m && x.Fuera == fuera && x.Tipo == TipoPartida.Egreso).Sum(x => x.Importe),
+            cantidad = totales.Where(x => x.Moneda == m && x.Fuera == fuera).Sum(x => x.Cantidad)
         };
         // F-21: comisiones del filtro (en USD, informativas), sin anuladas.
         var comisiones = await q.Where(x => x.Estado != EstadoPartida.Anulada && x.Comision != null).SumAsync(x => x.Comision ?? 0, ct);
@@ -223,7 +232,11 @@ public static class ContabilidadEndpoints
         {
             items = items.Select(x => PartidaDto(x, hoy)), total, page, pageSize,
             totalPages = (int)Math.Ceiling(total / (double)pageSize),
-            totales = new { ars = Totales(MonedaCaja.ARS), usd = Totales(MonedaCaja.USD), comisionesUsd = comisiones }
+            totales = new
+            {
+                ars = Totales(MonedaCaja.ARS, false), usd = Totales(MonedaCaja.USD, false), comisionesUsd = comisiones,
+                fueraDeCaja = new { ars = Totales(MonedaCaja.ARS, true), usd = Totales(MonedaCaja.USD, true) }
+            }
         });
     }
 
@@ -309,7 +322,13 @@ public static class ContabilidadEndpoints
         if (conciliada && p.Rubro != RubroPartida.CambioMoneda && PartidaRules.TipoDe(r.RubroValor!.Value) != p.Tipo)
             return Results.Conflict(new { message = "La partida está conciliada: el rubro nuevo tiene que ser del mismo tipo (ingreso o egreso)." });
         e = await ValidarVinculos(r, user, db, ct); if (e.Count > 0) return Results.ValidationProblem(e);
+        // Un registro fuera de Caja (F-19) no tiene movimiento que lo respalde: se puede corregir el importe o la moneda,
+        // y el cambio queda además como entrada propia en la auditoría.
+        var antes = new { moneda = p.Moneda.ToString(), importe = p.Importe };
         Aplicar(p, r, importeYMoneda: !conciliada);
+        if (PartidaRules.EsRegistroFueraDeCaja(p.Estado, p.MovimientoCajaId, p.FueraDeCaja) && (antes.moneda != p.Moneda.ToString() || antes.importe != p.Importe))
+            Auditar(db, user, "Corregir importe de un registro fuera de Caja", p.Id.ToString(),
+                new { partidaId = p.Id, antes, despues = new { moneda = p.Moneda.ToString(), importe = p.Importe } });
         await db.SaveChangesAsync(ct);
         return Results.Ok(PartidaDto(p, FechaArgentina.Hoy()));
     }
@@ -450,7 +469,8 @@ public static class ContabilidadEndpoints
                 importeMovimiento = m.ImporteMonedaCobro, diferencia = PartidaRules.Redondear(m.ImporteMonedaCobro - p.Importe)
             });
         }
-        p.MovimientoCajaId = m.Id; p.FechaReal = FlujoDiarioService.DiaArgentino(m.Fecha); p.Estado = EstadoPartida.Realizada;
+        // Conciliar un registro fuera de Caja lo vuelve una partida conciliada normal (F-19).
+        p.MovimientoCajaId = m.Id; p.FechaReal = FlujoDiarioService.DiaArgentino(m.Fecha); p.Estado = EstadoPartida.Realizada; p.FueraDeCaja = false;
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateException)
         {
@@ -479,7 +499,16 @@ public static class ContabilidadEndpoints
         if (rubro.HasValue) q = q.Where(x => x.Rubro == rubro.Value);
         var texto = buscar?.Trim();
         if (!string.IsNullOrEmpty(texto)) q = q.Where(x => x.Concepto.Contains(texto));
-        return Results.Ok(await q.GroupBy(x => x.Concepto).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Take(50).Select(g => g.Key).ToListAsync(ct));
+        var conceptos = await q.GroupBy(x => x.Concepto).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Take(50).Select(g => g.Key).ToListAsync(ct);
+        // Fase 3b: para gastos también sugiere las categorías ya usadas en el módulo Gastos (sin repetir).
+        if (rubro is null or RubroPartida.GastoOperativo)
+        {
+            var g = db.Gastos.AsNoTracking().WhereVisibleParaUsuario(user);
+            if (!string.IsNullOrEmpty(texto)) g = g.Where(x => x.Categoria.Contains(texto));
+            var categorias = await g.GroupBy(x => x.Categoria).OrderByDescending(x => x.Count()).ThenBy(x => x.Key).Take(50).Select(x => x.Key).ToListAsync(ct);
+            conceptos = conceptos.Concat(categorias.Where(c => !conceptos.Contains(c, StringComparer.OrdinalIgnoreCase))).Take(50).ToList();
+        }
+        return Results.Ok(conceptos);
     }
 
     private static async Task<IResult> GetConfig(ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
@@ -505,11 +534,11 @@ public static class ContabilidadEndpoints
 
     private static async Task<IResult> Exportar(ClaimsPrincipal user, AppDbContext db, CancellationToken ct,
         RubroPartida? rubro = null, string? estado = null, DateOnly? desde = null, DateOnly? hasta = null, MonedaCaja? moneda = null,
-        string? buscar = null, string? orden = null, bool desc = false)
+        string? buscar = null, string? orden = null, bool desc = false, bool? fueraDeCaja = null)
     {
         if (!EstadoValido(estado)) return Invalido("estado", "El estado no es válido.");
         var hoy = FechaArgentina.Hoy();
-        var items = await Ordenar(Filtrar(db.Partidas.AsNoTracking().WhereVisibleParaUsuario(user), hoy, rubro, estado, desde, hasta, moneda, buscar), orden, desc)
+        var items = await Ordenar(Filtrar(db.Partidas.AsNoTracking().WhereVisibleParaUsuario(user), hoy, rubro, estado, desde, hasta, moneda, buscar, fueraDeCaja), orden, desc)
             .Take(20_000).ToListAsync(ct);
         return Results.File(Csv(items, hoy), "text/csv; charset=utf-8", $"partidas-{hoy:yyyy-MM-dd}.csv");
     }
@@ -527,7 +556,8 @@ public static class ContabilidadEndpoints
         sb.Append("Fecha;Rubro;Tipo;Concepto;Detalle;Moneda;Importe;Cotización;Equivalente USD;Estado;Fecha real;Nota;Importe de venta (USD);Comisión (USD)\r\n");
         foreach (var p in partidas)
         {
-            var estado = PartidaRules.EstaVencida(p.Estado, p.MovimientoCajaId, p.Fecha, hoy) ? "Vencida" : p.Estado.ToString();
+            var estado = PartidaRules.EsRegistroFueraDeCaja(p.Estado, p.MovimientoCajaId, p.FueraDeCaja) ? "Realizada (fuera de Caja)"
+                : PartidaRules.EstaVencida(p.Estado, p.MovimientoCajaId, p.Fecha, hoy) ? "Vencida" : p.Estado.ToString();
             sb.Append(string.Join(';', Fecha(p.Fecha), CsvSeguro.Texto(PartidaRules.Etiqueta(p.Rubro)), p.Tipo, CsvSeguro.Texto(p.Concepto), CsvSeguro.Texto(p.Detalle),
                 p.Moneda, Num(p.Importe), Num(p.Cotizacion, "N4"), Num(p.ImporteUsd), estado, Fecha(p.FechaReal), CsvSeguro.Texto(p.Nota),
                 Num(p.ImporteVenta), Num(p.Comision)));

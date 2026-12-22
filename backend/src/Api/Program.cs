@@ -125,6 +125,7 @@ app.UseStaticFiles(new StaticFileOptions
 app.UseCors();
 app.UseRateLimiter();
 app.UseImportadorPlanillaInterruptor();
+app.UseMigracionGastosInterruptor();
 app.UseAuthentication();
 app.Use(async (context, next) =>
 {

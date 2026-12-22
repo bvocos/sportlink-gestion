@@ -129,7 +129,7 @@ public static class FormulasContables
             SinEquivalente),
         new("F-15", "Conciliación partida ↔ movimiento de Caja",
             "Una partida pasa a realizada solo cuando se la vincula con el movimiento real de Caja que la cumplió: misma moneda y mismo sentido (ingreso con ingreso, egreso con retiro). Un movimiento concilia a lo sumo una partida.",
-            "Realizada ⇔ tiene movimiento de Caja vinculado · candidatos: misma moneda, mismo sentido, mismo importe (±0,01), ±7 días, sin vincular · con importe distinto solo pidiéndolo explícitamente (queda en la nota y en la auditoría) · las patas de un cambio de moneda solo con patas de transferencia",
+            "Realizada ⇔ tiene movimiento de Caja vinculado (salvo un registro fuera de Caja, F-19) · \"Registrar en Caja\" crea el movimiento por el importe de la partida y la concilia en la misma operación · candidatos: misma moneda, mismo sentido, mismo importe (±0,01), ±7 días, sin vincular · con importe distinto solo pidiéndolo explícitamente (queda en la nota y en la auditoría) · las patas de un cambio de moneda solo con patas de transferencia",
             "Partida: Moneda, Tipo, Importe, Fecha. Movimiento de Caja: moneda de la caja, Tipo, importe en esa moneda, fecha.",
             "Partida egreso ARS 340.000 del 15/12 ↔ retiro ARS 340.000 del 16/12 de Efectivo pesos.",
             SinEquivalente,
@@ -154,13 +154,13 @@ public static class FormulasContables
             "Cuota de US$ 800 con US$ 300 pagados que vence el 20/12 → 500 en dólares el 20/12.",
             "Flujo diario!E:F (Ventas confirmadas, desde Ventas confirmadas!N) y G:H (Deudores, por fecha de cobro, desde Deudores!K), con la regla de F-05.",
             "Las cuotas ya no se copian a la planilla: se leen del sistema."),
-        new("F-19", "Gastos registrados (no pasan por Caja)",
-            "El módulo Gastos actual no genera movimientos de Caja, así que sus importes no se suman a ningún saldo. Se informan aparte, con el total del rango, hasta decidir cómo integrarlos.",
-            "Informativo = Σ importes de Gastos con fecha dentro del rango",
-            "Gastos de la sucursal (módulo Gastos), por fecha.",
-            "Tres gastos por 150.000 en total en diciembre → fila informativa 150.000; el saldo no cambia.",
+        new("F-19", "Registro fuera de Caja",
+            "Un hecho que ya ocurrió (un gasto pagado, un cobro liquidado) pero que nunca pasó por Caja queda como registro: una partida realizada, sin movimiento de Caja y marcada \"fuera de Caja\". No es real (el saldo real sale solo de Caja) ni previsto (ya pasó), no vence y no suma a ningún saldo: se cuenta aparte, por moneda. Si después se registra en Caja o se concilia con un movimiento, pasa a ser una partida conciliada normal.",
+            "Registros fuera de Caja = cantidad y Σ importe por moneda de las partidas realizadas, sin movimiento y fuera de Caja, con fecha en el rango · aporte al saldo = 0",
+            "Partidas con FueraDeCaja: gastos migrados del módulo Gastos y filas hechas de la planilla sin movimiento de Caja (si se eligió guardarlas).",
+            "Un gasto de US$ 300 del 10/12 migrado del módulo Gastos → \"Registros fuera de Caja: 1 (USD 300 / ARS 0)\"; el saldo de dólares no cambia.",
             SinEquivalente,
-            "Punto abierto: integrar Gastos con Caja o con partidas en una fase siguiente."),
+            "En la planilla estos hechos sumaban al saldo; acá quedan aparte y el saldo real sale de Caja (el ajuste se hace en Caja con un movimiento de apertura)."),
         new("F-20", "Indicadores del rango",
             "Resumen por moneda: saldo de hoy, saldo más bajo del rango y su fecha, cantidad de días SIN CAJA, y lo previsto para los próximos 7 días (hoy incluido).",
             "Saldo de hoy = F-09 de hoy · Mínimo = menor F-09 del rango · Días SIN CAJA = días con F-09 < 0 · Próximos 7 días = Σ previsto de hoy a hoy + 6",
@@ -214,7 +214,7 @@ public static class FormulasContables
         new("diasSinCaja", "Días SIN CAJA", "F-20"),
         new("vencidos", "Vencido", "F-14"),
         new("proximos7Dias", "Próximos 7 días", "F-20"),
-        new("gastosRegistrados", "Gastos registrados (no pasan por Caja)", "F-19")
+        new("registrosFueraDeCaja", "Registros fuera de Caja", "F-19")
     ];
 
     public static readonly IReadOnlyList<EnlaceContable> Enlaces =
@@ -234,7 +234,7 @@ public static class FormulasContables
         new(nameof(ColumnaFlujo.CambioMonedaYTransferencias), PartidaRules.Etiqueta(ColumnaFlujo.CambioMonedaYTransferencias), "Previsto", "Partidas", "Patas pendientes del rubro Cambio de moneda, cada una en su moneda (entra +, sale −)", "F-22", "Dos asientos: Financiamiento (ingreso en pesos) y Salidas bancarias (retiro en dólares)."),
         new(nameof(ColumnaFlujo.OtrosMovimientosCaja), PartidaRules.Etiqueta(ColumnaFlujo.OtrosMovimientosCaja), "Real", "Caja", "Ingresos y retiros manuales sin partida ni venta", "F-17", SinEquivalente),
         new("saldoInicial", "Saldo inicial", "Real", "Caja", "Σ ingresos − retiros anteriores a 'desde', por moneda de la caja", "F-13", "Flujo diario!E2 (pesos) y F2 (dólares), tipeados"),
-        new("gastosRegistrados", "Gastos registrados", "Informativo", "Gastos", "Gastos con fecha en el rango (no generan movimientos de Caja)", "F-19", SinEquivalente)
+        new("registrosFueraDeCaja", "Registros fuera de Caja", "Informativo", "Partidas", "Realizadas, sin movimiento de Caja y marcadas fuera de Caja, con fecha en el rango, por moneda (no suman a ningún saldo)", "F-19", SinEquivalente)
     ];
 
     public static FormulaContable? Buscar(string id) => Todas.FirstOrDefault(x => x.Id == id);

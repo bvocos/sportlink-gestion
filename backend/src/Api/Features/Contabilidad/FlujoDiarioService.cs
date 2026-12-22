@@ -11,17 +11,16 @@ public sealed record ComponenteFlujo(
     Guid? VentaId, Guid? CuotaId, Guid? MovimientoCajaId, Guid? PartidaId, string? Caja, string? TipoMovimiento,
     string? Observacion = null, Guid? GrupoCambioId = null);
 
-/// <summary>Gastos del módulo Gastos dentro del rango: informativos, no pasan por Caja (F-19).</summary>
-public sealed record GastosInformativos(decimal Importe, int Cantidad);
+/// <summary>Registros fuera de Caja con fecha en el rango (F-19): informativos, nunca suman a un saldo.</summary>
+public sealed record RegistrosFueraDeCaja(int Cantidad, decimal Ars, decimal Usd);
 
 /// <summary>
 /// Flujo diario de fondos de la sucursal activa (F-05 a F-20). Lo real sale de MovimientoCaja; lo previsto, de
 /// partidas pendientes y cuotas con saldo. Las dos monedas corren en paralelo y nunca se convierten.
 /// Todas las sumas se agrupan en la base (por día, moneda y columna); el armado de filas es <see cref="FlujoDiarioCalculo"/>.
 /// <para>
-/// Gastos existentes (punto abierto, §3.4): el módulo Gastos no genera movimientos de Caja, así que sus importes
-/// NO se suman a ningún saldo. Se devuelven aparte en <see cref="GastosInformativos"/> para decidir más adelante
-/// cómo integrarlos.
+/// Registros fuera de Caja (F-19, Fase 3b): hechos que ocurrieron y nunca pasaron por Caja (gastos migrados, filas
+/// de la planilla sin movimiento). No son ni reales ni previstos: se cuentan aparte en <see cref="RegistrosFueraDeCaja"/>.
 /// </para>
 /// </summary>
 public static class FlujoDiarioService
@@ -73,7 +72,7 @@ public static class FlujoDiarioService
 
     private static IQueryable<Partida> PartidasPrevistas(AppDbContext db, ClaimsPrincipal user) =>
         db.Partidas.AsNoTracking().WhereVisibleParaUsuario(user)
-            .Where(p => p.Estado == EstadoPartida.Pendiente || p.Estado == EstadoPartida.Realizada && p.MovimientoCajaId == null);
+            .Where(p => p.Estado == EstadoPartida.Pendiente || p.Estado == EstadoPartida.Realizada && p.MovimientoCajaId == null && !p.FueraDeCaja);
 
     /// <summary>Cuotas con saldo pendiente de ventas no canceladas, sin una partida de cobro que las reemplace (F-18).</summary>
     private static IQueryable<Cuota> CuotasPrevistas(AppDbContext db, ClaimsPrincipal user) =>
@@ -83,7 +82,7 @@ public static class FlujoDiarioService
                 && c.Venta.Estado != EstadoVenta.Cancelada
                 && !db.Partidas.Any(p => p.CuotaId == c.Id && p.Rubro == RubroPartida.CobroVenta && p.Estado != EstadoPartida.Anulada));
 
-    public static async Task<(ResultadoFlujo Resultado, GastosInformativos Gastos)> Calcular(AppDbContext db, ClaimsPrincipal user,
+    public static async Task<(ResultadoFlujo Resultado, RegistrosFueraDeCaja FueraDeCaja)> Calcular(AppDbContext db, ClaimsPrincipal user,
         Guid sucursalId, DateOnly desde, DateOnly hasta, bool incluirVencidosEnHoy, DateOnly hoy, CancellationToken ct)
     {
         // F-13: un rango que empieza en el futuro se calcula desde hoy (saldo de Caja + lo real de hoy + lo previsto
@@ -138,10 +137,12 @@ public static class FlujoDiarioService
             saldosIniciales.Where(x => x.Moneda == MonedaCaja.USD).Sum(x => x.Saldo),
             aportesReales, previsto, incluirVencidosEnHoy, config?.MinimoCajaArs, config?.MinimoCajaUsd, desde > hoy ? desde : null));
 
-        // F-19 / §3.4: informativo, no suma a ningún saldo.
-        var gastos = await db.Gastos.AsNoTracking().WhereVisibleParaUsuario(user).Where(g => g.Fecha >= desde && g.Fecha <= hasta)
-            .GroupBy(_ => 1).Select(g => new GastosInformativos(g.Sum(x => x.Importe), g.Count())).SingleOrDefaultAsync(ct);
-        return (resultado, gastos ?? new GastosInformativos(0, 0));
+        // F-19: informativo, no suma a ningún saldo.
+        var fuera = await db.Partidas.AsNoTracking().WhereVisibleParaUsuario(user)
+            .Where(p => p.FueraDeCaja && p.Estado == EstadoPartida.Realizada && p.MovimientoCajaId == null && p.Fecha >= desde && p.Fecha <= hasta)
+            .GroupBy(p => p.Moneda).Select(g => new { Moneda = g.Key, Importe = g.Sum(p => p.Importe), Cantidad = g.Count() }).ToListAsync(ct);
+        return (resultado, new RegistrosFueraDeCaja(fuera.Sum(x => x.Cantidad),
+            fuera.Where(x => x.Moneda == MonedaCaja.ARS).Sum(x => x.Importe), fuera.Where(x => x.Moneda == MonedaCaja.USD).Sum(x => x.Importe)));
     }
 
     /// <summary>

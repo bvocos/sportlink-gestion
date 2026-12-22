@@ -97,13 +97,18 @@ public static class PartidaRules
     /// <summary>
     /// Si la partida suma como prevista. Pendiente sí; Anulada nunca; Realizada no (la representa su movimiento),
     /// salvo que el movimiento se haya borrado (por ejemplo al editar una venta): entonces vuelve a lo previsto.
+    /// Un registro fuera de Caja (F-19) nunca: es un hecho que ya pasó y no pasó por Caja.
     /// </summary>
-    public static bool CuentaComoPrevista(EstadoPartida estado, Guid? movimientoCajaId) =>
-        estado == EstadoPartida.Pendiente || estado == EstadoPartida.Realizada && movimientoCajaId is null;
+    public static bool CuentaComoPrevista(EstadoPartida estado, Guid? movimientoCajaId, bool fueraDeCaja = false) =>
+        estado == EstadoPartida.Pendiente || estado == EstadoPartida.Realizada && movimientoCajaId is null && !fueraDeCaja;
 
     /// <summary>"Vencida" no se guarda: una partida prevista con fecha anterior a hoy.</summary>
-    public static bool EstaVencida(EstadoPartida estado, Guid? movimientoCajaId, DateOnly fecha, DateOnly hoy) =>
-        CuentaComoPrevista(estado, movimientoCajaId) && fecha < hoy;
+    public static bool EstaVencida(EstadoPartida estado, Guid? movimientoCajaId, DateOnly fecha, DateOnly hoy, bool fueraDeCaja = false) =>
+        CuentaComoPrevista(estado, movimientoCajaId, fueraDeCaja) && fecha < hoy;
+
+    /// <summary>Registro fuera de Caja (F-19): realizada, sin movimiento y marcada. No entra al flujo.</summary>
+    public static bool EsRegistroFueraDeCaja(EstadoPartida estado, Guid? movimientoCajaId, bool fueraDeCaja) =>
+        fueraDeCaja && estado == EstadoPartida.Realizada && movimientoCajaId is null;
 
     /// <summary>
     /// Columna de una partida prevista: la de su rubro. Las patas de un cambio de moneda van a
