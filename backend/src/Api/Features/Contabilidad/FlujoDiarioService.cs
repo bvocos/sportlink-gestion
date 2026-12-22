@@ -8,7 +8,8 @@ namespace Api.Features.Contabilidad;
 /// <summary>Componente de una celda del flujo: el "SUMAR.SI.CONJUNTO inspeccionable".</summary>
 public sealed record ComponenteFlujo(
     string Origen, Guid Id, DateOnly Fecha, string Concepto, decimal Importe, bool EsReal, bool Vencido,
-    Guid? VentaId, Guid? CuotaId, Guid? MovimientoCajaId, Guid? PartidaId, string? Caja, string? TipoMovimiento);
+    Guid? VentaId, Guid? CuotaId, Guid? MovimientoCajaId, Guid? PartidaId, string? Caja, string? TipoMovimiento,
+    string? Observacion = null, Guid? GrupoCambioId = null);
 
 /// <summary>Gastos del módulo Gastos dentro del rango: informativos, no pasan por Caja (F-19).</summary>
 public sealed record GastosInformativos(decimal Importe, int Cantidad);
@@ -47,7 +48,8 @@ public static class FlujoDiarioService
             Id = m.Id, Fecha = m.Fecha, Moneda = m.CuentaCaja!.Moneda, CajaNombre = m.CuentaCaja!.Nombre, Tipo = m.Tipo,
             Importe = m.ImporteMonedaCobro, Concepto = m.Concepto,
             VentaId = m.VentaId, CuotaId = m.CuotaId, CobroVentaId = m.CobroVentaId, TransferenciaCajaId = m.TransferenciaCajaId,
-            PartidaId = p == null ? (Guid?)null : p.Id, Rubro = p == null ? (RubroPartida?)null : p.Rubro
+            PartidaId = p == null ? (Guid?)null : p.Id, Rubro = p == null ? (RubroPartida?)null : p.Rubro,
+            ImporteVenta = p == null ? null : p.ImporteVenta, Comision = p == null ? null : p.Comision
         };
 
     private sealed class MovimientoConRubro
@@ -65,6 +67,8 @@ public static class FlujoDiarioService
         public Guid? TransferenciaCajaId { get; init; }
         public Guid? PartidaId { get; init; }
         public RubroPartida? Rubro { get; init; }
+        public decimal? ImporteVenta { get; init; }
+        public decimal? Comision { get; init; }
     }
 
     private static IQueryable<Partida> PartidasPrevistas(AppDbContext db, ClaimsPrincipal user) =>
@@ -82,7 +86,10 @@ public static class FlujoDiarioService
     public static async Task<(ResultadoFlujo Resultado, GastosInformativos Gastos)> Calcular(AppDbContext db, ClaimsPrincipal user,
         Guid sucursalId, DateOnly desde, DateOnly hasta, bool incluirVencidosEnHoy, DateOnly hoy, CancellationToken ct)
     {
-        var inicio = InicioDia(desde);
+        // F-13: un rango que empieza en el futuro se calcula desde hoy (saldo de Caja + lo real de hoy + lo previsto
+        // hasta la víspera de "desde") y se muestra desde "desde".
+        var desdeCalculo = desde > hoy ? hoy : desde;
+        var inicio = InicioDia(desdeCalculo);
         // Lo real llega hasta el final de hoy (o del rango, si termina antes).
         var finReal = InicioDia((hasta < hoy ? hasta : hoy).AddDays(1));
         var movimientos = Movimientos(db, user);
@@ -113,22 +120,23 @@ public static class FlujoDiarioService
         // Previsto (incluye vencidos: fecha < hoy). Hasta el final del rango o hoy + 6 (indicador de próximos 7 días).
         var limite = hasta > hoy.AddDays(6) ? hasta : hoy.AddDays(6);
         var partidas = await PartidasPrevistas(db, user).Where(p => p.Fecha <= limite)
-            .GroupBy(p => new { p.Fecha, p.Moneda, p.Rubro })
-            .Select(g => new { g.Key.Fecha, g.Key.Moneda, g.Key.Rubro, Importe = g.Sum(p => p.Importe), Ids = EF.Functions.ArrayAgg(g.Select(p => p.Id)) })
+            .GroupBy(p => new { p.Fecha, p.Moneda, p.Rubro, p.Tipo })
+            .Select(g => new { g.Key.Fecha, g.Key.Moneda, g.Key.Rubro, g.Key.Tipo, Importe = g.Sum(p => p.Importe), Ids = EF.Functions.ArrayAgg(g.Select(p => p.Id)) })
             .ToListAsync(ct);
         var cuotas = await CuotasPrevistas(db, user).Where(c => c.FechaVencimiento <= limite)
             .GroupBy(c => c.FechaVencimiento)
             .Select(g => new { Fecha = g.Key, Importe = g.Sum(c => c.ImportePactado - c.ImportePagado), Ids = EF.Functions.ArrayAgg(g.Select(c => c.Id)) })
             .ToListAsync(ct);
-        var previsto = partidas.Select(p => new AporteFlujo(p.Fecha, p.Moneda, PartidaRules.ColumnaPrevista(p.Rubro), p.Importe, p.Ids))
+        // Las patas de un cambio de moneda van firmadas por su tipo (F-22); el resto, en positivo en su columna.
+        var previsto = partidas.Select(p => new AporteFlujo(p.Fecha, p.Moneda, PartidaRules.ColumnaPrevista(p.Rubro), PartidaRules.ImportePrevisto(p.Rubro, p.Tipo, p.Importe), p.Ids))
             .Concat(cuotas.Select(c => new AporteFlujo(c.Fecha, MonedaCaja.USD, ColumnaFlujo.CobroVenta, c.Importe, c.Ids)))
             .ToList();
 
         var config = await db.SucursalesContabilidadConfig.AsNoTracking().WhereVisibleParaUsuario(user).SingleOrDefaultAsync(ct);
-        var resultado = FlujoDiarioCalculo.Calcular(new EntradaFlujo(desde, hasta, hoy,
+        var resultado = FlujoDiarioCalculo.Calcular(new EntradaFlujo(desdeCalculo, hasta, hoy,
             saldosIniciales.Where(x => x.Moneda == MonedaCaja.ARS).Sum(x => x.Saldo),
             saldosIniciales.Where(x => x.Moneda == MonedaCaja.USD).Sum(x => x.Saldo),
-            aportesReales, previsto, incluirVencidosEnHoy, config?.MinimoCajaArs, config?.MinimoCajaUsd));
+            aportesReales, previsto, incluirVencidosEnHoy, config?.MinimoCajaArs, config?.MinimoCajaUsd, desde > hoy ? desde : null));
 
         // F-19 / §3.4: informativo, no suma a ningún saldo.
         var gastos = await db.Gastos.AsNoTracking().WhereVisibleParaUsuario(user).Where(g => g.Fecha >= desde && g.Fecha <= hasta)
@@ -154,7 +162,8 @@ public static class FlujoDiarioService
                 var col = PartidaRules.ClasificarMovimiento(m.Rubro, m.VentaId != null || m.CuotaId != null || m.CobroVentaId != null, m.TransferenciaCajaId != null);
                 if (col != columna) continue;
                 resultado.Add(new ComponenteFlujo("MovimientoCaja", m.Id, fecha, m.Concepto, PartidaRules.ImporteEnColumna(col, m.Tipo, m.Importe),
-                    true, false, m.VentaId, m.CuotaId, m.Id, m.PartidaId, m.CajaNombre, m.Tipo.ToString()));
+                    true, false, m.VentaId, m.CuotaId, m.Id, m.PartidaId, m.CajaNombre, m.Tipo.ToString(),
+                    PartidaRules.TextoComision(m.ImporteVenta, m.Comision, m.Importe, m.Moneda)));
             }
         }
         if (fecha >= hoy)
@@ -164,8 +173,9 @@ public static class FlujoDiarioService
                 .Where(p => p.Moneda == moneda && (p.Fecha == fecha || incluirVencidos && p.Fecha < hoy))
                 .OrderBy(p => p.Fecha).ThenBy(p => p.Concepto).ToListAsync(ct);
             resultado.AddRange(partidas.Where(p => PartidaRules.ColumnaPrevista(p.Rubro) == columna).Select(p =>
-                new ComponenteFlujo("Partida", p.Id, p.Fecha, p.Concepto, p.Importe, false, p.Fecha < hoy,
-                    p.VentaId, p.CuotaId, p.MovimientoCajaId, p.Id, null, null)));
+                new ComponenteFlujo("Partida", p.Id, p.Fecha, p.Concepto, PartidaRules.ImportePrevisto(p.Rubro, p.Tipo, p.Importe), false, p.Fecha < hoy,
+                    p.VentaId, p.CuotaId, p.MovimientoCajaId, p.Id, null, null,
+                    PartidaRules.TextoComision(p.ImporteVenta, p.Comision, p.Importe, p.Moneda, realizado: false), p.GrupoCambioId)));
             if (columna == ColumnaFlujo.CobroVenta && moneda == MonedaCaja.USD)
             {
                 var cuotas = await CuotasPrevistas(db, user)

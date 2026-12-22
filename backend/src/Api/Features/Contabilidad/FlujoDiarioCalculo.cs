@@ -10,10 +10,15 @@ public sealed record AporteFlujo(DateOnly Fecha, MonedaCaja Moneda, ColumnaFlujo
 
 /// <param name="Real">Movimientos de Caja agregados por día (solo días ≤ hoy).</param>
 /// <param name="Previsto">Partidas pendientes y cuotas agregadas por fecha prevista, incluidas las vencidas (fecha &lt; hoy).</param>
+/// <param name="MostrarDesde">
+/// Primer día que se devuelve, si es posterior a <paramref name="Desde"/>. Sirve para un rango que empieza en el futuro:
+/// el cálculo arranca en hoy (saldo de Caja) y el saldo inicial del rango es el saldo de la víspera de este día, es
+/// decir Caja + lo previsto neto entre hoy y "desde", con la misma regla de vencidos que el flujo (F-13).
+/// </param>
 public sealed record EntradaFlujo(
     DateOnly Desde, DateOnly Hasta, DateOnly Hoy, decimal SaldoInicialArs, decimal SaldoInicialUsd,
     IReadOnlyList<AporteFlujo> Real, IReadOnlyList<AporteFlujo> Previsto, bool IncluirVencidosEnHoy,
-    decimal? MinimoArs, decimal? MinimoUsd);
+    decimal? MinimoArs, decimal? MinimoUsd, DateOnly? MostrarDesde = null);
 
 public sealed record CeldaFlujo(decimal Importe, IReadOnlyList<Guid> Ids);
 
@@ -80,10 +85,35 @@ public static class FlujoDiarioCalculo
             filas.Add(new FilaFlujo(dia, dia == e.Hoy, dia < e.Hoy, tramo, ars, usd));
         }
 
+        // Rango que empieza en el futuro: se calculó desde hoy; el saldo inicial es el de la víspera de "desde".
+        decimal saldoInicialArs = e.SaldoInicialArs, saldoInicialUsd = e.SaldoInicialUsd;
+        if (e.MostrarDesde is { } mostrar && mostrar > e.Desde)
+        {
+            var vispera = filas.LastOrDefault(x => x.Fecha < mostrar);
+            if (vispera is not null) { saldoInicialArs = vispera.Ars.SaldoFinal; saldoInicialUsd = vispera.Usd.SaldoFinal; }
+            filas = filas.Where(x => x.Fecha >= mostrar).ToList();
+        }
+
         return new ResultadoFlujo(filas,
-            Indicadores(MonedaCaja.ARS, e.SaldoInicialArs, e.MinimoArs, filas, x => x.Ars, vencido, e),
-            Indicadores(MonedaCaja.USD, e.SaldoInicialUsd, e.MinimoUsd, filas, x => x.Usd, vencido, e));
+            Indicadores(MonedaCaja.ARS, saldoInicialArs, e.MinimoArs, filas, x => x.Ars, vencido, e),
+            Indicadores(MonedaCaja.USD, saldoInicialUsd, e.MinimoUsd, filas, x => x.Usd, vencido, e));
     }
+
+    /// <summary>Lo que un aporte suma como ingreso: su importe en columnas de ingreso; en las mixtas, solo si es positivo.</summary>
+    private static decimal ComoIngreso(AporteFlujo a) => PartidaRules.Sentido(a.Columna) switch
+    {
+        SentidoColumna.Ingreso => a.Importe,
+        SentidoColumna.Mixto => a.Importe > 0 ? a.Importe : 0,
+        _ => 0
+    };
+
+    /// <summary>Lo que un aporte suma como egreso (en positivo): su importe en columnas de egreso; en las mixtas, solo si es negativo.</summary>
+    private static decimal ComoEgreso(AporteFlujo a) => PartidaRules.Sentido(a.Columna) switch
+    {
+        SentidoColumna.Egreso => a.Importe,
+        SentidoColumna.Mixto => a.Importe < 0 ? -a.Importe : 0,
+        _ => 0
+    };
 
     /// <summary>F-06 y F-07. Las columnas mixtas (Caja sin rubro) suman a ingresos si el neto es positivo y a egresos si es negativo.</summary>
     public static (decimal Ingresos, decimal Egresos) Totales(IReadOnlyDictionary<ColumnaFlujo, CeldaFlujo> columnas)
@@ -119,11 +149,11 @@ public static class FlujoDiarioCalculo
             minima?.Fecha,
             filas.Count(x => de(x).SaldoFinal < 0),
             new VencidoMoneda(vencidoMoneda.Sum(a => a.Ids.Count),
-                vencidoMoneda.Where(a => PartidaRules.Sentido(a.Columna) == SentidoColumna.Ingreso).Sum(a => a.Importe),
-                vencidoMoneda.Where(a => PartidaRules.Sentido(a.Columna) == SentidoColumna.Egreso).Sum(a => a.Importe)),
+                vencidoMoneda.Sum(ComoIngreso),
+                vencidoMoneda.Sum(ComoEgreso)),
             new ProximosMoneda(
-                proximos.Where(a => PartidaRules.Sentido(a.Columna) == SentidoColumna.Ingreso && a.Columna != ColumnaFlujo.VentaProyectada).Sum(a => a.Importe),
-                proximos.Where(a => PartidaRules.Sentido(a.Columna) == SentidoColumna.Egreso).Sum(a => a.Importe),
+                proximos.Where(a => a.Columna != ColumnaFlujo.VentaProyectada).Sum(ComoIngreso),
+                proximos.Sum(ComoEgreso),
                 proximos.Where(a => a.Columna == ColumnaFlujo.VentaProyectada).Sum(a => a.Importe)),
             minimo);
     }

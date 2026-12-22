@@ -27,12 +27,60 @@ public static class PartidaRules
     public const int MaxNota = 1000;
     public const int DiasCandidatos = 7;
 
-    /// <summary>F-04: el tipo (ingreso/egreso) se deriva del rubro.</summary>
-    public static TipoPartida TipoDe(RubroPartida rubro) => rubro switch
+    /// <summary>
+    /// F-04: el tipo (ingreso/egreso) se deriva del rubro. No aplica a CambioMoneda: cada pata de un cambio guarda su
+    /// tipo explícito (ver <see cref="TipoFijo"/>).
+    /// </summary>
+    public static TipoPartida TipoDe(RubroPartida rubro) => TipoFijo(rubro)
+        ?? throw new ArgumentException("Una pata de cambio de moneda no deriva su tipo del rubro: se guarda explícito.", nameof(rubro));
+
+    /// <summary>Tipo que fija el rubro, o null si el rubro no lo fija (CambioMoneda).</summary>
+    public static TipoPartida? TipoFijo(RubroPartida rubro) => rubro switch
     {
+        RubroPartida.CambioMoneda => null,
         RubroPartida.Financiamiento or RubroPartida.CobroVenta or RubroPartida.VentaProyectada => TipoPartida.Ingreso,
         _ => TipoPartida.Egreso
     };
+
+    /// <summary>Rubros que admiten importe de venta y comisión (F-21).</summary>
+    public static bool AdmiteComision(RubroPartida rubro) => rubro is RubroPartida.CobroVenta or RubroPartida.VentaProyectada;
+
+    /// <summary>
+    /// F-21: comisión de un cobro, como la planilla (Ventas confirmadas!Comision = Importe de Venta USD − Importe Pagado).
+    /// Null si falta alguno de los dos o si lo pagado supera a la venta.
+    /// </summary>
+    public static decimal? CalcularComision(decimal? importeVenta, decimal? importePagado) =>
+        importeVenta is { } v && importePagado is { } p && v >= p ? Redondear(v - p) : null;
+
+    /// <summary>Por qué el importe de venta y la comisión no son válidos para la partida, por campo.</summary>
+    public static Dictionary<string, string> ValidarComision(RubroPartida? rubro, decimal? importeVenta, decimal? comision)
+    {
+        var e = new Dictionary<string, string>();
+        if (importeVenta is null && comision is null) return e;
+        if (rubro is { } r && !AdmiteComision(r))
+        {
+            e[importeVenta is not null ? "importeVenta" : "comision"] = "El importe de venta y la comisión solo se cargan en cobros de ventas y ventas proyectadas.";
+            return e;
+        }
+        if (importeVenta is < 0) e["importeVenta"] = "El importe de venta no puede ser negativo.";
+        if (comision is < 0) e["comision"] = "La comisión no puede ser negativa.";
+        if (comision is not null && importeVenta is null) e["importeVenta"] = "Para cargar una comisión indicá el importe de venta.";
+        else if (comision is { } c && importeVenta is { } v && c > v) e["comision"] = "La comisión no puede superar el importe de venta.";
+        return e;
+    }
+
+    /// <summary>"venta USD 6.100, cobrado USD 850, comisión USD 850" (detalle de una celda).</summary>
+    public static string? TextoComision(decimal? importeVenta, decimal? comision, decimal cobrado, MonedaCaja monedaCobrado, bool realizado = true)
+    {
+        if (importeVenta is null && comision is null) return null;
+        var ar = System.Globalization.CultureInfo.GetCultureInfo("es-AR");
+        string M(MonedaCaja m, decimal v) => $"{m} {v.ToString("#,##0.##", ar)}";
+        var partes = new List<string>();
+        if (importeVenta is { } v) partes.Add($"venta {M(MonedaCaja.USD, v)}");
+        partes.Add($"{(realizado ? "cobrado" : "a cobrar")} {M(monedaCobrado, cobrado)}");
+        if (comision is { } c) partes.Add($"comisión {M(MonedaCaja.USD, c)}");
+        return string.Join(", ", partes);
+    }
 
     /// <summary>F-01: equivalente USD informativo. USD = importe; ARS = importe / cotización; sin cotización = null.</summary>
     public static decimal? ImporteUsd(decimal importe, MonedaCaja moneda, decimal? cotizacion) => moneda switch
@@ -57,7 +105,19 @@ public static class PartidaRules
     public static bool EstaVencida(EstadoPartida estado, Guid? movimientoCajaId, DateOnly fecha, DateOnly hoy) =>
         CuentaComoPrevista(estado, movimientoCajaId) && fecha < hoy;
 
-    public static ColumnaFlujo ColumnaPrevista(RubroPartida rubro) => Enum.Parse<ColumnaFlujo>(rubro.ToString());
+    /// <summary>
+    /// Columna de una partida prevista: la de su rubro. Las patas de un cambio de moneda van a
+    /// "Cambio de moneda y transferencias", igual que las transferencias reales de Caja (F-22).
+    /// </summary>
+    public static ColumnaFlujo ColumnaPrevista(RubroPartida rubro) =>
+        rubro == RubroPartida.CambioMoneda ? ColumnaFlujo.CambioMonedaYTransferencias : Enum.Parse<ColumnaFlujo>(rubro.ToString());
+
+    /// <summary>
+    /// Importe de una partida prevista en el sentido de su columna. Las columnas de ingreso y de egreso llevan el
+    /// importe en positivo; una pata de cambio (columna mixta) va firmada por su tipo: ingreso +, egreso − (F-22).
+    /// </summary>
+    public static decimal ImportePrevisto(RubroPartida rubro, TipoPartida tipo, decimal importe) =>
+        rubro == RubroPartida.CambioMoneda && tipo == TipoPartida.Egreso ? -importe : importe;
 
     /// <summary>
     /// Columna de un movimiento real vinculado a una partida. Una venta proyectada que se concretó ya no es
@@ -90,10 +150,17 @@ public static class PartidaRules
             ? tipo == TipoMovimiento.Retiro ? importe : -importe
             : tipo == TipoMovimiento.Ingreso ? importe : -importe;
 
-    /// <summary>Por qué un movimiento no puede conciliar la partida, o null si puede.</summary>
+    /// <summary>
+    /// Por qué un movimiento no puede conciliar la partida, o null si puede. Las patas de un cambio de moneda solo
+    /// concilian con patas de transferencias entre cajas; las demás partidas, nunca con una transferencia (F-15, F-22).
+    /// </summary>
     public static string? ValidarConciliacion(TipoPartida tipoPartida, MonedaCaja monedaPartida, MonedaCaja monedaCaja,
-        TipoMovimiento tipoMovimiento, bool movimientoYaVinculado)
+        TipoMovimiento tipoMovimiento, bool movimientoYaVinculado, bool esTransferencia = false, bool esCambioMoneda = false)
     {
+        if (esCambioMoneda && !esTransferencia)
+            return "Una pata de cambio de moneda solo se concilia con una pata de transferencia entre cajas (Transferir en Caja).";
+        if (!esCambioMoneda && esTransferencia)
+            return "Una transferencia entre cajas solo se concilia con una partida de cambio de moneda.";
         if (monedaCaja != monedaPartida)
             return $"El movimiento es de una caja en {Nombre(monedaCaja)} y la partida está en {Nombre(monedaPartida)}.";
         if (tipoMovimiento != MovimientoCoherente(tipoPartida))
@@ -105,7 +172,20 @@ public static class PartidaRules
 
     public static string Nombre(MonedaCaja moneda) => moneda == MonedaCaja.ARS ? "pesos" : "dólares";
 
-    public static string Etiqueta(RubroPartida rubro) => Etiqueta(ColumnaPrevista(rubro));
+    public static string Etiqueta(RubroPartida rubro) =>
+        rubro == RubroPartida.CambioMoneda ? "Cambio de moneda" : Etiqueta(ColumnaPrevista(rubro));
+
+    /// <summary>Tolerancia de centavos para que el importe de un movimiento de Caja "coincida" con el de la partida.</summary>
+    public const decimal ToleranciaConciliacion = 0.01m;
+
+    public static bool ImportesCoinciden(decimal partida, decimal movimiento) => Math.Abs(partida - movimiento) <= ToleranciaConciliacion;
+
+    /// <summary>Texto que queda en la nota de una partida conciliada con un importe distinto.</summary>
+    public static string NotaDiferencia(MonedaCaja moneda, decimal partida, decimal movimiento)
+    {
+        var ar = System.Globalization.CultureInfo.GetCultureInfo("es-AR");
+        return $"Conciliada con diferencia de {moneda} {(movimiento - partida).ToString("N2", ar)} (partida {partida.ToString("N2", ar)}, Caja {movimiento.ToString("N2", ar)}).";
+    }
 
     public static string Etiqueta(ColumnaFlujo columna) => columna switch
     {
