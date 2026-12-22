@@ -80,13 +80,13 @@ internal static class BranchTestHost
     };
 }
 
-internal sealed class BranchApiFactory(string connectionString) : WebApplicationFactory<Program>
+internal sealed class BranchApiFactory(string connectionString, IReadOnlyDictionary<string, string?>? settings = null) : WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Development");
         builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
-            new Dictionary<string, string?> { ["SkipDatabaseMigrations"] = "true" }));
+            new Dictionary<string, string?>(settings ?? new Dictionary<string, string?>()) { ["SkipDatabaseMigrations"] = "true" }));
         builder.ConfigureServices(services =>
         {
             services.RemoveAll<DbContextOptions<AppDbContext>>();

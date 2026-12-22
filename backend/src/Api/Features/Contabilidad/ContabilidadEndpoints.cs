@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Claims;
 using System.Text;
 using Api.Features.Auth;
+using Api.Features.Contabilidad.Importador;
 using Api.Shared.Common;
 using Api.Shared.Database;
 using Microsoft.EntityFrameworkCore;
@@ -51,6 +52,7 @@ public static class ContabilidadEndpoints
         g.MapPost("/partidas/{id:guid}/desconciliar", Desconciliar).RequirePermiso("contabilidad", "conciliar");
         g.MapGet("/config", GetConfig).RequirePermiso("contabilidad", "ver");
         g.MapPut("/config", PutConfig).RequirePermiso("contabilidad", "configurar");
+        g.MapImportadorPlanilla();
     }
 
     private static async ValueTask<object?> RequireContabilidadActiva(EndpointFilterInvocationContext context, EndpointFilterDelegate next)

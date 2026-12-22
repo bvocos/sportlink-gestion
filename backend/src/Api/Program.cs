@@ -6,6 +6,7 @@ using Api.Features.Auth;
 using Api.Features.Auditoria;
 using Api.Features.Clientes;
 using Api.Features.Contabilidad;
+using Api.Features.Contabilidad.Importador;
 using Api.Features.Cuotas;
 using Api.Features.Cotizaciones;
 using Api.Features.Dashboard;
@@ -123,6 +124,7 @@ app.UseStaticFiles(new StaticFileOptions
 });
 app.UseCors();
 app.UseRateLimiter();
+app.UseImportadorPlanillaInterruptor();
 app.UseAuthentication();
 app.Use(async (context, next) =>
 {

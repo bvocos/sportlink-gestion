@@ -38,7 +38,7 @@ public static class AuthEndpoints
         users.MapDelete("/{id:guid}", Delete);
     }
 
-    private static async Task<IResult> Current(ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> Current(ClaimsPrincipal user, AppDbContext db, IConfiguration configuration, CancellationToken ct)
     {
         var sucursalId = Guid.TryParse(user.FindFirstValue("sucursal_id"), out var parsedSucursalId) ? parsedSucursalId : (Guid?)null;
         var usaImportaciones = sucursalId.HasValue
@@ -63,7 +63,8 @@ public static class AuthEndpoints
         usaCuentasCaja,
         usaPedidos,
         usaSeguimientoPresupuestos,
-        usaContabilidad
+        usaContabilidad,
+        importadorPlanillaHabilitado = Contabilidad.Importador.ImportadorPlanillaEndpoints.Habilitado(configuration)
         });
     }
 
@@ -165,7 +166,7 @@ public static class AuthEndpoints
         SesionVigente.Invalidar(cache, user.Id);
         var principal = BuildPrincipal(user);
         await SignIn(context, principal);
-        return await Current(principal, db, ct);
+        return await Current(principal, db, context.RequestServices.GetRequiredService<IConfiguration>(), ct);
     }
 
     private static async Task<IResult> CambiarPassword(CambiarPasswordRequest request, ClaimsPrincipal current,
@@ -193,7 +194,7 @@ public static class AuthEndpoints
         SesionVigente.Invalidar(cache, user.Id);
         var principal = BuildPrincipal(user);
         await SignIn(context, principal);
-        return await Current(principal, db, ct);
+        return await Current(principal, db, context.RequestServices.GetRequiredService<IConfiguration>(), ct);
     }
 
     private static async Task<IResult> List(AppDbContext db, CancellationToken ct)

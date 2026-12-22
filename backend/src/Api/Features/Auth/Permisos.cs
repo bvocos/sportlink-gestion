@@ -288,7 +288,10 @@ public static class Permissions
             Accion("contabilidad", "eliminar", "Eliminar partidas", "Borrar partidas que no estén realizadas.", sensible: true),
             Accion("contabilidad", "conciliar", "Conciliar con Caja", "Vincular una partida con su movimiento real de Caja y deshacer la vinculación."),
             Accion("contabilidad", "exportar", "Exportar partidas", "Descargar las partidas en CSV."),
-            Accion("contabilidad", "configurar", "Configurar mínimos de caja", "Definir el saldo mínimo de caja en pesos y en dólares.", sensible: true)
+            Accion("contabilidad", "configurar", "Configurar mínimos de caja", "Definir el saldo mínimo de caja en pesos y en dólares.", sensible: true),
+            Accion("contabilidad", "importar", "Importar la planilla de flujo de fondos",
+                "Analizar e importar la planilla de flujo de fondos y deshacer la importación. Solo donde el importador está habilitado.",
+                sensible: true, flag: FlagContabilidad)
         ]),
         // ── Sistema ─────────────────────────────────────────────────────────────
         new("administracion", "Productos", "Productos (tipos de césped), precios y colores.", "Sistema", 210, null,

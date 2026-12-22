@@ -95,8 +95,14 @@ public sealed class PermisosCatalogoIntegrationTests
         Assert.Equal("Finanzas", modulo.Grupo);
         Assert.Equal(Permissions.FlagContabilidad, modulo.RequiereFlagSucursal);
         Assert.Equal("usaContabilidad", Permissions.FlagContabilidad);
-        Assert.Equal(["ver", "crear", "editar", "eliminar", "conciliar", "exportar", "configurar"], Permissions.Catalogo["contabilidad"]);
+        Assert.Equal(["ver", "crear", "editar", "eliminar", "conciliar", "exportar", "configurar", "importar"], Permissions.Catalogo["contabilidad"]);
         Assert.True(Permissions.Buscar("contabilidad.eliminar")!.Sensible);
+        // Importar la planilla: sensible, solo con el flag de la sucursal, y nadie lo recibe por perfil, herencia ni migración.
+        var importar = Permissions.Buscar("contabilidad.importar")!;
+        Assert.True(importar.Sensible);
+        Assert.Equal(Permissions.FlagContabilidad, importar.RequiereFlagSucursal);
+        Assert.True(PermisosMatriz.Todos().Puede("contabilidad", "importar"));
+        Assert.False(PermisosMatriz.DesdeJson("""{"contabilidad":{"ver":true,"crear":true,"editar":true,"eliminar":true,"conciliar":true,"exportar":true,"configurar":true}}""").Puede("contabilidad", "importar"));
         Assert.True(Permissions.Buscar("contabilidad.configurar")!.Sensible);
         Assert.All(modulo.Acciones, a => Assert.Null(a.HeredaDe)); // nadie lo recibe por herencia
         // Ningún perfil predefinido lo trae; el Administrador lo tiene como todo.
@@ -391,6 +397,10 @@ public sealed class PermisosCatalogoIntegrationTests
             Assert.Equal("usaImportaciones", modulos["importaciones"].GetProperty("requiereFlagSucursal").GetString());
             Assert.Equal("usaContabilidad", modulos["contabilidad"].GetProperty("requiereFlagSucursal").GetString());
             Assert.Equal("Finanzas", modulos["contabilidad"].GetProperty("grupo").GetString());
+            var importar = modulos["contabilidad"].GetProperty("acciones").EnumerateArray().Single(x => x.GetProperty("clave").GetString() == "importar");
+            Assert.True(importar.GetProperty("sensible").GetBoolean());
+            Assert.Equal("usaContabilidad", importar.GetProperty("requiereFlagSucursal").GetString());
+            Assert.Equal(JsonValueKind.Null, importar.GetProperty("heredaDe").ValueKind);
             var transferir = modulos["caja"].GetProperty("acciones").EnumerateArray().Single(x => x.GetProperty("clave").GetString() == "transferir");
             Assert.Equal("usaCuentasCaja", transferir.GetProperty("requiereFlagSucursal").GetString());
             Assert.Equal("caja.crear", transferir.GetProperty("heredaDe").GetString());
