@@ -15,10 +15,11 @@ import {
   type Moneda, type PartidaForm, type Rubro,
 } from './contabilidad'
 
-const props = defineProps<{ visible: boolean; partida?: any | null; hoy: string }>()
+/** rubroInicial: el rubro con el que abre una partida nueva ("Nuevo gasto" abre en Gastos operativos). */
+const props = defineProps<{ visible: boolean; partida?: any | null; hoy: string; rubroInicial?: Rubro | null }>()
 const emit = defineEmits<{ 'update:visible': [value: boolean]; saved: [partida: any] }>()
 
-const blank = (): PartidaForm => ({ rubro: null, fecha: props.hoy, concepto: '', moneda: 'ARS', importe: null, cotizacion: null, detalle: '', nota: '', importeVenta: null, comision: null })
+const blank = (): PartidaForm => ({ rubro: props.rubroInicial ?? null, fecha: props.hoy, concepto: '', moneda: 'ARS', importe: null, cotizacion: null, detalle: '', nota: '', importeVenta: null, comision: null })
 const form = ref<PartidaForm>(blank())
 const errors = ref<Record<string, string>>({})
 const error = ref('')
@@ -100,11 +101,15 @@ async function guardar() {
 </script>
 
 <template>
-  <Dialog :visible="visible" modal :header="editando ? 'Editar partida' : 'Nueva partida'" :style="{ width: 'min(680px, 96vw)' }" @update:visible="emit('update:visible', $event)">
+  <Dialog :visible="visible" modal :header="editando ? 'Editar partida' : rubroInicial === 'GastoOperativo' ? 'Nuevo gasto' : 'Nueva partida'" :style="{ width: 'min(680px, 96vw)' }" @update:visible="emit('update:visible', $event)">
     <form @submit.prevent="guardar">
       <Message v-if="error" severity="error" class="mb-3" :closable="false">{{ error }}</Message>
       <Message v-if="conciliada" severity="info" class="mb-3" :closable="false">
         Está conciliada con un movimiento de Caja: no se pueden cambiar el importe ni la moneda, y el rubro tiene que seguir siendo del mismo tipo.
+      </Message>
+      <Message v-if="partida?.fueraDeCaja" severity="info" class="mb-3" :closable="false">
+        Es un registro fuera de Caja (F-19): no tiene movimiento de Caja que lo respalde, así que se puede corregir todo, también el importe y la moneda.
+        Un cambio de importe o moneda queda además en la auditoría. Para que cuente en el saldo, usá "Registrar en Caja" o conciliala con un movimiento.
       </Message>
       <Message v-if="esPata" severity="info" class="mb-3" :closable="false">
         Es una pata de un cambio de moneda: el rubro, la moneda y el importe no se cambian acá. Se editan la fecha, el concepto, el detalle y la nota de esta pata.

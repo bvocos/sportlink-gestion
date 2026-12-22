@@ -19,7 +19,7 @@ import FormulaInfo from '@/contabilidad/FormulaInfo.vue'
 import { cargarCatalogo } from '@/contabilidad/api'
 import {
   agruparColumnas, claseFila, columnasConDatos, columnasDeRubro, etiquetaEstado, etiquetaOrigen, etiquetaTramo,
-  formatCelda, formatDia, formatFecha, formatMoneda, formulaDe, severidadEstado,
+  formatCelda, formatDia, formatFecha, formatMoneda, formulaDe, severidadEstado, textoRegistrosFueraDeCaja,
   type ColumnaMeta, type FilaFlujo, type FlujoResponse, type FormulaContable, type Moneda, type MonedaDia,
 } from '@/contabilidad/contabilidad'
 
@@ -253,10 +253,13 @@ watch(() => filters.value.incluirVencidosEnHoy, () => load())
 
       <div class="flujo-gastos card">
         <span>
-          <b>{{ data.gastosRegistrados.leyenda }}</b> <FormulaInfo :formula="formulaDe(formulas, data.gastosRegistrados.formulaId)" />
+          <b>{{ textoRegistrosFueraDeCaja(data.registrosFueraDeCaja) }}</b> <FormulaInfo :formula="formulaDe(formulas, data.registrosFueraDeCaja.formulaId)" />
         </span>
-        <span>{{ formatMoneda(data.gastosRegistrados.importe, 'ARS') }} en {{ pluralize(data.gastosRegistrados.cantidad, 'gasto', 'gastos') }} del rango ·
-          <small class="text-color-secondary">informativo: no suma en el flujo ni en el saldo.</small></span>
+        <span>
+          <small class="text-color-secondary">Hechos del rango que no pasaron por Caja: no suman al flujo ni a ningún saldo.</small>
+          <AppButton v-if="data.registrosFueraDeCaja.cantidad" label="Ver registros" size="small" severity="secondary" text
+            @click="router.push({ path: '/contabilidad/partidas', query: { fueraDeCaja: 'true', desde: data.desde, hasta: data.hasta } })" />
+        </span>
       </div>
 
       <div class="flujo-leyenda">

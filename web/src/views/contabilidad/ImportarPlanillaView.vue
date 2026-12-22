@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import Checkbox from 'primevue/checkbox'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
 import InputText from 'primevue/inputtext'
@@ -14,7 +15,7 @@ import { apiErrorMessage } from '@/shared/api/httpClient'
 import { downloadBlob } from '@/shared/csv'
 import { isoDate } from '@/shared/dateFilters'
 import { confirmAction, notify } from '@/shared/uiFeedback'
-import { ETIQUETAS_RUBRO, formatFecha, formatMoneda, type Moneda } from '@/contabilidad/contabilidad'
+import { ETIQUETAS_RUBRO, formatFecha, formatMoneda, type Moneda, type Rubro } from '@/contabilidad/contabilidad'
 import { analizarPlanilla, deshacerImportacion, descargarAnalisisCsv, importarPlanilla, unirComoCambio } from '@/contabilidad/api'
 import {
   DESTINOS, ETIQUETAS_DESTINO, LISTAS, cambiosAlImportar, cantidad, contarLista, filtrarFilas, hojasConDiferencia,
@@ -32,6 +33,11 @@ const importando = ref(false)
 const descargando = ref(false)
 const deshaciendo = ref(false)
 const error = ref('')
+// Fase 3b: guardar los hechos sin movimiento de Caja como registros fuera de Caja (F-19). Apagada por defecto.
+const fueraDeCaja = ref(false)
+// Cambiar la opción invalida el análisis: lo que se importa tiene que ser exactamente lo que se vio.
+watch(fueraDeCaja, () => { reporte.value = null; resultado.value = null })
+const totalesFueraDeCaja = computed(() => reporte.value?.fueraDeCaja ?? [])
 
 const filtro = ref<{ hoja: string | null; destino: Destino | null; lista: Lista | null; texto: string }>({ hoja: null, destino: null, lista: null, texto: '' })
 const filasFiltradas = computed(() => reporte.value ? filtrarFilas(reporte.value.filas, filtro.value) : [])
@@ -87,7 +93,7 @@ async function analizar() {
   error.value = ''
   resultado.value = null
   try {
-    reporte.value = await analizarPlanilla(archivo.value!)
+    reporte.value = await analizarPlanilla(archivo.value!, fueraDeCaja.value)
     limpiarFiltros()
   } catch (e: any) {
     reporte.value = null
@@ -101,7 +107,7 @@ async function descargarCsv() {
   if (!archivo.value) return
   descargando.value = true
   try {
-    downloadBlob(await descargarAnalisisCsv(archivo.value), `analisis-planilla-${isoDate()}.csv`)
+    downloadBlob(await descargarAnalisisCsv(archivo.value, fueraDeCaja.value), `analisis-planilla-${isoDate()}.csv`)
   } catch (e: any) {
     notify(apiErrorMessage(e, 'No se pudo descargar el CSV.'))
   } finally {
@@ -114,7 +120,7 @@ async function importar() {
   if (!await confirmAction({ title: 'Importar planilla', message: mensajeConfirmacion(reporte.value), confirmText: 'Importar' })) return
   importando.value = true
   try {
-    resultado.value = await importarPlanilla(archivo.value)
+    resultado.value = await importarPlanilla(archivo.value, fueraDeCaja.value)
     reporte.value = resultado.value
     notify(`Importación lista: ${resultado.value.creadas.length} partidas creadas y ${resultado.value.actualizadas.length} actualizadas.`, 'success')
   } catch (e: any) {
@@ -190,6 +196,14 @@ const efecto = computed(() => {
         <AppButton label="Importar" icon="pi pi-check" size="small" :loading="importando" :disabled="!reporte || reporte.aplicado"
           :no-permission="!puedeImportar" @click="importar" />
       </div>
+      <label class="flex align-items-center gap-2 text-sm mt-2">
+        <Checkbox v-model="fueraDeCaja" binary input-id="importar-fuera-de-caja" />
+        Guardar los hechos sin movimiento de Caja como registros fuera de Caja
+      </label>
+      <small class="block text-color-secondary">
+        Apagada: esas filas no se importan (como siempre). Prendida: quedan como partidas realizadas fuera de Caja (F-19), que no suman al flujo ni a ningún
+        saldo y no crean movimientos de Caja. Las ambiguas y las anuladas no cambian. Si después aparece el movimiento, la próxima importación la concilia.
+      </small>
     </Panel>
 
     <Message v-if="error" severity="error" class="mb-3" :closable="false">{{ error }}</Message>
@@ -201,7 +215,7 @@ const efecto = computed(() => {
     <template v-if="reporte">
       <div class="summary-metrics">
         <article class="card metric"><small>Se escriben</small><strong>{{ cambios?.total ?? 0 }}</strong>
-          <em>{{ cambios?.nuevasPendientes }} nuevas · {{ cambios?.conciliadas }} conciliadas · {{ cambios?.actualizadas }} actualizadas · {{ cambios?.anuladas }} anuladas</em></article>
+          <em>{{ cambios?.nuevasPendientes }} nuevas · {{ cambios?.conciliadas }} conciliadas · {{ cambios?.actualizadas }} actualizadas · {{ cambios?.anuladas }} anuladas<template v-if="cambios?.fueraDeCaja"> · {{ cambios.fueraDeCaja }} fuera de Caja</template></em></article>
         <article class="card metric"><small>Ya importadas / no se tocan</small><strong>{{ cantidad(reporte, 'YaImportada') }} / {{ cantidad(reporte, 'Protegida') }}</strong>
           <em>{{ reporte.yaNoEstanEnLaPlanilla.length }} importadas ya no están en la planilla</em></article>
         <article class="card metric"><small>Cubiertas por cuota o cobro</small><strong>{{ cantidad(reporte, 'CubiertaPorCuota') + cantidad(reporte, 'CubiertaPorCobro') }}</strong>
@@ -338,6 +352,19 @@ const efecto = computed(() => {
                 :loading="uniendo === clavePar(data)" :title="parUnible(data) ? '' : 'Importá la planilla primero: las dos partidas tienen que existir.'" @click="unirPar(data)" />
             </template>
           </Column>
+        </DataTable>
+      </Panel>
+
+      <Panel v-if="totalesFueraDeCaja.length" :header="`Registros fuera de Caja (${totalesFueraDeCaja.reduce((s, t) => s + t.cantidad, 0)})`" toggleable class="mb-3">
+        <p class="text-color-secondary mt-0">
+          Hechos de la planilla sin movimiento de Caja que quedan como registros fuera de Caja (F-19): no suman al flujo ni a ningún saldo.
+        </p>
+        <DataTable :value="totalesFueraDeCaja" size="small" striped-rows>
+          <Column field="hoja" header="Hoja" />
+          <Column header="Rubro"><template #body="{ data }">{{ ETIQUETAS_RUBRO[data.rubro as Rubro] ?? data.rubro }}</template></Column>
+          <Column field="moneda" header="Moneda" />
+          <Column field="cantidad" header="Cantidad" />
+          <Column header="Total" body-class="cell-num"><template #body="{ data }">{{ formatMoneda(data.total, data.moneda) }}</template></Column>
         </DataTable>
       </Panel>
 

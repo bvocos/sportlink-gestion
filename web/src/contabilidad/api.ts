@@ -51,30 +51,32 @@ export async function unirComoCambio(partidaIds: [string, string]) {
 const CABECERAS_IMPORTADOR = { 'X-Requested-With': 'XMLHttpRequest' }
 const TIMEOUT_IMPORTADOR = 120_000
 
-function formulario(archivo: File, confirmo = false) {
+function formulario(archivo: File, confirmo = false, fueraDeCaja = false) {
   const form = new FormData()
   form.append('archivo', archivo, archivo.name)
   if (confirmo) form.append('confirmo', 'true')
+  // Fase 3b: "Guardar los hechos sin movimiento de Caja como registros fuera de Caja" (apagada por defecto).
+  if (fueraDeCaja) form.append('fueraDeCaja', 'true')
   return form
 }
 
 /** Vista previa: no escribe nada. */
-export async function analizarPlanilla(archivo: File) {
-  const { data } = await http.post<ReporteImportacion>('/contabilidad/importador/analizar', formulario(archivo),
+export async function analizarPlanilla(archivo: File, fueraDeCaja = false) {
+  const { data } = await http.post<ReporteImportacion>('/contabilidad/importador/analizar', formulario(archivo, false, fueraDeCaja),
     { headers: CABECERAS_IMPORTADOR, timeout: TIMEOUT_IMPORTADOR })
   return data
 }
 
 /** El mismo análisis, en CSV (formato argentino). */
-export async function descargarAnalisisCsv(archivo: File) {
-  const { data } = await http.post<Blob>('/contabilidad/importador/analizar', formulario(archivo),
+export async function descargarAnalisisCsv(archivo: File, fueraDeCaja = false) {
+  const { data } = await http.post<Blob>('/contabilidad/importador/analizar', formulario(archivo, false, fueraDeCaja),
     { headers: CABECERAS_IMPORTADOR, timeout: TIMEOUT_IMPORTADOR, params: { formato: 'csv' }, responseType: 'blob' })
   return data
 }
 
 /** Importa todo o nada; devuelve el reporte con las partidas creadas y actualizadas. */
-export async function importarPlanilla(archivo: File) {
-  const { data } = await http.post<ReporteImportacion>('/contabilidad/importador/importar', formulario(archivo, true),
+export async function importarPlanilla(archivo: File, fueraDeCaja = false) {
+  const { data } = await http.post<ReporteImportacion>('/contabilidad/importador/importar', formulario(archivo, true, fueraDeCaja),
     { headers: CABECERAS_IMPORTADOR, timeout: TIMEOUT_IMPORTADOR })
   return data
 }
@@ -82,6 +84,44 @@ export async function importarPlanilla(archivo: File) {
 /** Borra las partidas importadas de la planilla en la sucursal activa (desconciliándolas antes). */
 export async function deshacerImportacion() {
   const { data } = await http.post<{ eliminadas: number; desconciliadas: number }>('/contabilidad/importador/deshacer', { confirmo: true },
+    { timeout: TIMEOUT_IMPORTADOR })
+  return data
+}
+
+// ── Registrar en Caja (Fase 3b) ─────────────────────────────────────────────
+
+export interface RegistrarEnCajaBody {
+  cuentaCajaId: string | null
+  fecha: string
+  cotizacion?: number | null
+  confirmo: true
+}
+
+/** Crea el movimiento de Caja por el importe de la partida y la concilia con él (todo o nada). */
+export async function registrarEnCaja(partidaId: string, body: RegistrarEnCajaBody) {
+  const { data } = await http.post<{ partida: any; movimiento: any }>(`/contabilidad/partidas/${partidaId}/registrar-caja`, body)
+  return data
+}
+
+// ── Gastos → Partidas (Fase 3b) ─────────────────────────────────────────────
+
+export type ModoMigracionGastos = 'analizar' | 'aplicar' | 'deshacer'
+
+export interface ReporteMigracionGastos {
+  modo: ModoMigracionGastos
+  aplicado: boolean
+  aMigrar: { cantidad: number; total: number }
+  yaMigrados: { cantidad: number; total: number }
+  raros: { gastoId: string; fecha: string; importe: number; motivo: string }[]
+  posiblesCoincidencias: number
+  creadas: number
+  eliminadas: number
+  desconciliadas: number
+}
+
+/** "analizar" no escribe nada; "aplicar" y "deshacer" piden confirmación (la manda esta función). */
+export async function migrarGastos(modo: ModoMigracionGastos) {
+  const { data } = await http.post<ReporteMigracionGastos>('/contabilidad/gastos/migrar', { modo, confirmo: modo !== 'analizar' },
     { timeout: TIMEOUT_IMPORTADOR })
   return data
 }

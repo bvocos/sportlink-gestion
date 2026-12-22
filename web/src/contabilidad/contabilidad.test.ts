@@ -3,6 +3,7 @@ import {
   agruparColumnas, claseFila, columnasConDatos, equivalenteUsd, estadoVisible, etiquetaEstado, filtrarEnlaces, filtrarFormulas,
   formatCelda, formatDia, formatFecha, formatMoneda, formulaDeColumna, rangoPorDefecto, severidadEstado, tipoDeRubro, validarPartida,
   ETIQUETAS_RUBRO, RUBROS_CARGABLES, admiteComision, cotizacionCambio, monedaOpuesta, motivoNoUnir, textoComision, validarCambio, validarComision,
+  efectoEnCaja, motivoNoRegistrarEnCaja, ofrecerRegistrarAhora, textoRegistrosFueraDeCaja, validarRegistroCaja,
   type ColumnaMeta, type FilaFlujo, type FormulaContable, type MonedaDia,
 } from './contabilidad'
 import { usaContabilidadActiva } from '@/sucursalConfig'
@@ -179,5 +180,45 @@ describe('Fase 3a: cambio de moneda (F-22)', () => {
     expect(motivoNoUnir([p('a', 'ARS', 'Ingreso', { estado: 'Realizada' }), p('b', 'USD', 'Egreso')])).toMatch(/pendientes/)
     expect(motivoNoUnir([p('a', 'ARS', 'Ingreso', { movimientoCajaId: 'm' }), p('b', 'USD', 'Egreso')])).toMatch(/pendientes/)
     expect(motivoNoUnir([p('a', 'ARS', 'Ingreso', { rubro: 'CambioMoneda' }), p('b', 'USD', 'Egreso')])).toMatch(/ya es parte/)
+  })
+})
+
+describe('registros fuera de Caja y Registrar en Caja (Fase 3b)', () => {
+  it('el contador del flujo', () => {
+    expect(textoRegistrosFueraDeCaja({ cantidad: 3, usd: 350, ars: 70_000 })).toBe('Registros fuera de Caja: 3 (USD 350,00 / ARS 70.000,00)')
+    expect(textoRegistrosFueraDeCaja({ cantidad: 0, usd: 0, ars: 0 })).toBe('Registros fuera de Caja: 0 (USD 0,00 / ARS 0,00)')
+  })
+
+  it('se registran en Caja las pendientes y los registros; nunca cambios, anuladas ni conciliadas (como el backend)', () => {
+    const p = (x: Partial<{ rubro: string; estado: string; movimientoCajaId: string | null; fueraDeCaja: boolean }>) =>
+      ({ rubro: 'GastoOperativo', estado: 'Pendiente', movimientoCajaId: null, fueraDeCaja: false, ...x })
+    expect(motivoNoRegistrarEnCaja(p({}))).toBeNull()
+    expect(motivoNoRegistrarEnCaja(p({ estado: 'Realizada', fueraDeCaja: true }))).toBeNull()
+    expect(motivoNoRegistrarEnCaja(p({ rubro: 'CambioMoneda' }))).toContain('Transferir')
+    expect(motivoNoRegistrarEnCaja(p({ estado: 'Anulada' }))).toContain('anulada')
+    expect(motivoNoRegistrarEnCaja(p({ estado: 'Realizada', movimientoCajaId: 'm' }))).toContain('conciliada')
+    expect(motivoNoRegistrarEnCaja(p({ estado: 'Realizada' }))).toContain('pendientes')
+  })
+
+  it('después de guardar se ofrece solo para egresos pendientes con fecha de hoy o anterior', () => {
+    const base = { rubro: 'GastoOperativo', estado: 'Pendiente', tipo: 'Egreso', fecha: '2026-12-15' }
+    expect(ofrecerRegistrarAhora(base, '2026-12-15')).toBe(true)
+    expect(ofrecerRegistrarAhora({ ...base, fecha: '2026-12-01' }, '2026-12-15')).toBe(true)
+    expect(ofrecerRegistrarAhora({ ...base, fecha: '2026-12-16' }, '2026-12-15')).toBe(false)
+    expect(ofrecerRegistrarAhora({ ...base, tipo: 'Ingreso', rubro: 'CobroVenta' }, '2026-12-15')).toBe(false)
+  })
+
+  it('valida caja, fecha real no futura y cotización en pesos', () => {
+    expect(validarRegistroCaja({ cuentaCajaId: 'c', fecha: '2026-12-15', cotizacion: null }, '2026-12-15', 'USD')).toEqual({})
+    const e = validarRegistroCaja({ cuentaCajaId: null, fecha: '2026-12-16', cotizacion: null }, '2026-12-15', 'ARS')
+    expect(Object.keys(e).sort()).toEqual(['cotizacion', 'cuentaCajaId', 'fecha'])
+    expect(validarRegistroCaja({ cuentaCajaId: 'c', fecha: '', cotizacion: 1_250 }, '2026-12-15', 'ARS')).toHaveProperty('fecha')
+  })
+
+  it('la confirmación dice qué pasa con el saldo de la caja', () => {
+    expect(efectoEnCaja({ tipo: 'Egreso', importe: 450, moneda: 'USD' }, 'Efectivo dólares'))
+      .toBe('Se retiran US$ 450,00 de Efectivo dólares: el saldo de esa caja baja US$ 450,00.')
+    expect(efectoEnCaja({ tipo: 'Ingreso', importe: 1_250_000, moneda: 'ARS' }, 'Banco pesos'))
+      .toBe('Se ingresan $ 1.250.000,00 en Banco pesos: el saldo de esa caja sube $ 1.250.000,00.')
   })
 })

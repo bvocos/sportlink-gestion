@@ -110,7 +110,8 @@ export interface FlujoResponse {
   columnas: ColumnaMeta[]
   indicadores: { clave: string; etiqueta: string; formulaId: string }[]
   resumen: { ars: ResumenMoneda; usd: ResumenMoneda }
-  gastosRegistrados: { importe: number; cantidad: number; formulaId: string; leyenda: string }
+  /** F-19: hechos registrados fuera de Caja en el rango. No suman a ningún saldo. */
+  registrosFueraDeCaja: RegistrosFueraDeCaja
   filas: FilaFlujo[]
 }
 
@@ -344,4 +345,50 @@ export function motivoNoUnir(seleccion: PartidaUnible[]): string | null {
   if (a.moneda === b.moneda) return 'Un cambio necesita una partida en pesos y otra en dólares.'
   if (a.tipo === b.tipo) return 'Una tiene que ser ingreso y la otra egreso.'
   return null
+}
+
+// ── Registros fuera de Caja (F-19) y "Registrar en Caja" (Fase 3b) ───────────
+
+export interface RegistrosFueraDeCaja { cantidad: number; ars: number; usd: number; formulaId: string; leyenda: string }
+
+/** "Registros fuera de Caja: 3 (USD 350,00 / ARS 70.000,00)". */
+export function textoRegistrosFueraDeCaja(r: Pick<RegistrosFueraDeCaja, 'cantidad' | 'ars' | 'usd'>) {
+  const f = formatters.USD
+  return `Registros fuera de Caja: ${r.cantidad} (USD ${f.format(r.usd)} / ARS ${f.format(r.ars)})`
+}
+
+type PartidaRegistrable = { rubro: string; estado: string; movimientoCajaId?: string | null; fueraDeCaja?: boolean }
+
+/** Por qué una partida no se puede registrar en Caja (null: se puede). Las mismas reglas que RegistrarEnCaja.MotivoNoAplica. */
+export function motivoNoRegistrarEnCaja(p: PartidaRegistrable): string | null {
+  if (p.rubro === 'CambioMoneda') return 'Una pata de cambio de moneda se registra con "Transferir" en Caja y después se concilia.'
+  if (p.estado === 'Anulada') return 'La partida está anulada.'
+  if (p.movimientoCajaId) return 'La partida ya está conciliada con un movimiento de Caja.'
+  if (p.estado === 'Pendiente' || (p.estado === 'Realizada' && p.fueraDeCaja)) return null
+  return 'Solo se registran en Caja las partidas pendientes o los registros fuera de Caja.'
+}
+
+/** Después de cargar una partida nueva: se ofrece registrarla en Caja si es un egreso pendiente con fecha de hoy o anterior. */
+export function ofrecerRegistrarAhora(p: PartidaRegistrable & { tipo: string; fecha: string }, hoyIso: string) {
+  return p.tipo === 'Egreso' && p.fecha <= hoyIso && motivoNoRegistrarEnCaja(p) === null
+}
+
+export interface RegistroCajaForm { cuentaCajaId: string | null; fecha: string; cotizacion: number | null }
+
+/** Validación del diálogo "Registrar en Caja": caja elegida, fecha real no futura y cotización para cajas en pesos. */
+export function validarRegistroCaja(form: RegistroCajaForm, hoyIso: string, monedaCaja: Moneda | null): Record<string, string> {
+  const e: Record<string, string> = {}
+  if (!form.cuentaCajaId) e.cuentaCajaId = 'Elegí la caja.'
+  if (!form.fecha) e.fecha = 'Ingresá la fecha real.'
+  else if (form.fecha > hoyIso) e.fecha = 'La fecha real no puede ser futura.'
+  if (monedaCaja === 'ARS' && !(form.cotizacion && form.cotizacion > 0)) e.cotizacion = 'Ingresá la cotización (la caja es en pesos).'
+  return e
+}
+
+/** Lo que pasa en Caja: "Se retiran US$ 450,00 de Efectivo dólares: el saldo de esa caja baja US$ 450,00." */
+export function efectoEnCaja(p: { tipo: string; importe: number; moneda: Moneda }, caja: string) {
+  const importe = formatMoneda(p.importe, p.moneda)
+  return p.tipo === 'Ingreso'
+    ? `Se ingresan ${importe} en ${caja}: el saldo de esa caja sube ${importe}.`
+    : `Se retiran ${importe} de ${caja}: el saldo de esa caja baja ${importe}.`
 }

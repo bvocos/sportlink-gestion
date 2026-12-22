@@ -18,6 +18,8 @@ export interface Session {
   usaContabilidad?: boolean
   /** Interruptor de entorno del importador de la planilla (solo develop). */
   importadorPlanillaHabilitado?: boolean
+  /** Interruptor de entorno de la migración Gastos → Partidas (Fase 3b, solo develop). */
+  migracionGastosHabilitada?: boolean
 }
 
 export type PermissionMatrix = Record<string, Record<string, boolean> | boolean>

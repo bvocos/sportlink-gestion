@@ -47,7 +47,7 @@ describe('confirmación', () => {
 
   it('repite los números del análisis', () => {
     const r = reporte({ NuevaPendiente: 3, Conciliada: 1, Anulada: 0, Actualizada: 2, SinMovimiento: 4, Ambigua: 1, Omitida: 0 })
-    expect(cambiosAlImportar(r)).toEqual({ nuevasPendientes: 3, conciliadas: 1, anuladas: 0, actualizadas: 2, total: 6 })
+    expect(cambiosAlImportar(r)).toEqual({ nuevasPendientes: 3, conciliadas: 1, anuladas: 0, actualizadas: 2, fueraDeCaja: 0, total: 6 })
     const m = mensajeConfirmacion(r)
     expect(m).toContain('6 partidas')
     expect(m).toContain('3 pendientes nuevas')
@@ -117,5 +117,24 @@ describe('pares de cambio (Fase 3a)', () => {
     expect(parUnible(par)).toBe(false)
     expect(parUnible({ ...par, partidaFinanciamientoId: 'a', partidaSalidaId: null })).toBe(false)
     expect(parUnible({ ...par, partidaFinanciamientoId: 'a', partidaSalidaId: 'b' })).toBe(true)
+  })
+})
+
+describe('registros fuera de Caja (Fase 3b)', () => {
+  const reporte = (resumen: Record<string, number>) => ({ resumen }) as unknown as ReporteImportacion
+
+  it('cuentan como lo que se escribe y se nombran en la confirmación', () => {
+    const r = reporte({ NuevaPendiente: 1, FueraDeCaja: 2, Ambigua: 1 })
+    expect(cambiosAlImportar(r)).toMatchObject({ fueraDeCaja: 2, total: 3 })
+    const m = mensajeConfirmacion(r)
+    expect(m).toContain('2 registros fuera de Caja (no suman al flujo)')
+    expect(m).toContain('3 partidas')
+    expect(m).toContain('1 fila')
+  })
+
+  it('tienen su lista para revisar', () => {
+    const filas = [fila({ destino: 'FueraDeCaja' }), fila({ destino: 'SinMovimiento' })]
+    expect(contarLista(filas, 'fueraDeCaja')).toBe(1)
+    expect(filtrarFilas(filas, { lista: 'fueraDeCaja' }).map(f => f.destino)).toEqual(['FueraDeCaja'])
   })
 })

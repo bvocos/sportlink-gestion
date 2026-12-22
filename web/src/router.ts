@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory, type RouteLocationNormalized } from 'vue-router'
 import { auth } from './auth'
 import { branchContext } from './branchContext'
-import { usaContabilidadActiva, usaImportacionesActivas, usaPedidosActivos } from './sucursalConfig'
+import { RUTA_GASTOS_EN_CONTABILIDAD, gastosEnContabilidad, usaContabilidadActiva, usaImportacionesActivas, usaPedidosActivos } from './sucursalConfig'
 
 const permissionRoutes: Record<string, string> = {
   dashboard: '/',
@@ -63,6 +63,7 @@ function moduloDisponible(modulo: string) {
   if (modulo === 'importaciones') return usaImportacionesActivas(branchContext.state.active, auth.state.user)
   if (modulo === 'pedidos') return usaPedidosActivos(branchContext.state.active, auth.state.user)
   if (modulo === 'contabilidad') return usaContabilidadActiva(branchContext.state.active, auth.state.user)
+  if (modulo === 'gastos') return !gastosEnContabilidad(branchContext.state.active, auth.state.user)
   return true
 }
 
@@ -105,6 +106,8 @@ function destino(to: RouteLocationNormalized) {
     return landingPage()
   if (to.meta.importador && auth.state.user.importadorPlanillaHabilitado !== true)
     return landingPage()
+  if (to.path === '/gastos' && gastosEnContabilidad(branchContext.state.active, auth.state.user))
+    return auth.can('contabilidad', 'ver') ? { ...RUTA_GASTOS_EN_CONTABILIDAD, query: { ...RUTA_GASTOS_EN_CONTABILIDAD.query } } : landingPage()
 
   const permission = to.meta.permission as string | undefined
   if (permission && !auth.can(permission, 'ver'))

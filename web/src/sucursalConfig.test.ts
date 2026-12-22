@@ -25,3 +25,14 @@ describe('configuración operativa por sucursal', () => {
     expect(requiereVariante(['Azul'], true)).toBe(false)
   })
 })
+
+describe('gastos en Contabilidad (Fase 3b)', () => {
+  it('con Contabilidad activa los gastos se cargan en Partidas; sin el flag, como siempre', async () => {
+    const { gastosEnContabilidad, RUTA_GASTOS_EN_CONTABILIDAD } = await import('./sucursalConfig')
+    expect(gastosEnContabilidad({ usaContabilidad: true }, null)).toBe(true)
+    expect(gastosEnContabilidad({ usaContabilidad: false }, { usaContabilidad: true })).toBe(false)
+    expect(gastosEnContabilidad(null, { usaContabilidad: true })).toBe(true)
+    expect(gastosEnContabilidad(null, null)).toBe(false)
+    expect(RUTA_GASTOS_EN_CONTABILIDAD).toEqual({ path: '/contabilidad/partidas', query: { rubro: 'GastoOperativo' } })
+  })
+})

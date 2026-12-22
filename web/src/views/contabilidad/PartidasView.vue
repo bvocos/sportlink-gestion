@@ -24,9 +24,11 @@ import { TABLE_ROWS_OPTIONS, tableFirst, type DataTablePageEvent } from '@/share
 import PartidaDialog from '@/contabilidad/PartidaDialog.vue'
 import ConciliarDialog from '@/contabilidad/ConciliarDialog.vue'
 import CambioMonedaDialog from '@/contabilidad/CambioMonedaDialog.vue'
+import RegistrarCajaDialog from '@/contabilidad/RegistrarCajaDialog.vue'
 import { unirComoCambio } from '@/contabilidad/api'
 import {
-  ESTADOS_PARTIDA, ETIQUETAS_RUBRO, RUBROS, estadoVisible, formatFecha, formatMoneda, motivoNoUnir, severidadPartida, textoComision,
+  ESTADOS_PARTIDA, ETIQUETAS_RUBRO, RUBROS, estadoVisible, formatFecha, formatMoneda, motivoNoRegistrarEnCaja, motivoNoUnir, ofrecerRegistrarAhora,
+  severidadPartida, textoComision, type Rubro,
 } from '@/contabilidad/contabilidad'
 
 const route = useRoute()
@@ -36,7 +38,7 @@ const hoy = isoDate()
 type Totales = { ingresos: number; egresos: number; cantidad: number }
 const items = ref<any[]>([])
 const total = ref(0)
-const totales = ref<{ ars: Totales; usd: Totales; comisionesUsd: number } | null>(null)
+const totales = ref<{ ars: Totales; usd: Totales; comisionesUsd: number; fueraDeCaja?: { ars: Totales; usd: Totales } } | null>(null)
 const page = ref(1)
 const pageSize = ref(20)
 const first = computed(() => tableFirst(page.value, pageSize.value))
@@ -45,9 +47,14 @@ const loading = ref(false)
 const loadError = ref('')
 const exportando = ref(false)
 
-const filtrosVacios = () => ({ rubro: null as string | null, estado: null as string | null, moneda: null as string | null, desde: '', hasta: '', buscar: '' })
+const filtrosVacios = () => ({ rubro: null as string | null, estado: null as string | null, moneda: null as string | null, desde: '', hasta: '', buscar: '', fueraDeCaja: null as string | null })
+const q = (k: string) => (typeof route.query[k] === 'string' ? route.query[k] as string : null)
 const filters = ref({
   ...filtrosVacios(),
+  // Desde el flujo ("Ver registros") o desde /gastos llegan rubro, fueraDeCaja y el rango.
+  rubro: RUBROS.includes(q('rubro') as Rubro) ? q('rubro') : null,
+  fueraDeCaja: q('fueraDeCaja') === 'true' || q('fueraDeCaja') === 'false' ? q('fueraDeCaja') : null,
+  desde: q('desde') ?? '', hasta: q('hasta') ?? '',
   estado: typeof route.query.estado === 'string' ? route.query.estado : null,
   buscar: typeof route.query.buscar === 'string' ? route.query.buscar : '',
 })
@@ -55,12 +62,14 @@ const filters = ref({
 const opcionesRubro = RUBROS.map(r => ({ value: r, label: ETIQUETAS_RUBRO[r] }))
 const opcionesEstado = ESTADOS_PARTIDA.map(e => ({ value: e, label: e === 'Realizada' ? 'Realizada (conciliada)' : e }))
 const opcionesMoneda = [{ value: 'ARS', label: 'Pesos' }, { value: 'USD', label: 'Dólares' }]
+const opcionesFueraDeCaja = [{ value: 'true', label: 'Solo registros fuera de Caja' }, { value: 'false', label: 'Sin registros fuera de Caja' }]
 
 function params() {
   const f = filters.value
   return {
     rubro: f.rubro ?? undefined, estado: f.estado ?? undefined, moneda: f.moneda ?? undefined,
     desde: f.desde || undefined, hasta: f.hasta || undefined, buscar: searchQuery(f.buscar) ?? undefined,
+    fueraDeCaja: f.fueraDeCaja ?? undefined,
     orden: orden.value.campo, desc: orden.value.desc,
   }
 }
@@ -118,8 +127,11 @@ const editando = ref<any | null>(null)
 const conciliarVisible = ref(false)
 const aConciliar = ref<any | null>(null)
 
-function nueva() {
+const rubroNueva = ref<Rubro | null>(null)
+
+function nueva(rubro: Rubro | null = null) {
   editando.value = null
+  rubroNueva.value = rubro
   dialogVisible.value = true
 }
 
@@ -128,9 +140,31 @@ function editar(p: any) {
   dialogVisible.value = true
 }
 
-function guardada() {
+// ── Registrar en Caja (Fase 3b) ─────────────────────────────────────────
+const registrarVisible = ref(false)
+const aRegistrar = ref<any | null>(null)
+const puedeRegistrar = computed(() => auth.can('contabilidad', 'conciliar') && auth.can('caja', 'crear'))
+
+function registrar(p: any) {
+  aRegistrar.value = p
+  registrarVisible.value = true
+}
+
+function registrada(r: { movimiento: any }) {
+  notify(`Registrada en Caja (${r.movimiento.cuentaNombre}) y conciliada.`, 'success')
+  load()
+}
+
+async function guardada(p: any) {
+  const eraNueva = !editando.value
   notify('Partida guardada.', 'success')
   load()
+  // Un egreso nuevo con fecha de hoy o anterior: se ofrece registrarlo en Caja ya (si no, queda pendiente).
+  if (eraNueva && p && puedeRegistrar.value && ofrecerRegistrarAhora(p, hoy) && await confirmAction({
+    title: 'Registrar en Caja ahora',
+    message: `“${p.concepto}” por ${formatMoneda(p.importe, p.moneda)} tiene fecha ${formatFecha(p.fecha)}. ¿Ya se pagó? Podés registrarlo en Caja ahora; si no, queda pendiente.`,
+    confirmText: 'Registrar en Caja',
+  })) registrar(p)
 }
 
 function conciliar(p: any) {
@@ -219,15 +253,16 @@ function alternarComision(v: boolean) {
 
 const hayFiltros = computed(() => {
   const f = filters.value
-  return !!(f.rubro || f.estado || f.moneda || f.desde || f.hasta || searchQuery(f.buscar))
+  return !!(f.rubro || f.estado || f.moneda || f.desde || f.hasta || f.fueraDeCaja || searchQuery(f.buscar))
 })
 
 onMounted(() => {
   load()
-  if (route.query.nueva === '1' && auth.can('contabilidad', 'crear')) nueva()
+  if (route.query.nueva === '1' && auth.can('contabilidad', 'crear')) nueva(filters.value.rubro as Rubro | null)
 })
 useDebouncedSearch(computed({ get: () => filters.value.buscar, set: v => { filters.value.buscar = v } }), () => load(true))
-useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () => filters.value.moneda, () => filters.value.desde, () => filters.value.hasta], () => load(true))
+useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () => filters.value.moneda, () => filters.value.desde, () => filters.value.hasta,
+  () => filters.value.fueraDeCaja], () => load(true))
 </script>
 
 <template>
@@ -242,7 +277,8 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
           :disabled="!!motivoUnir" :title="motivoUnir ?? 'Unir las dos partidas como las patas de un cambio de moneda'"
           :no-permission="!auth.can('contabilidad', 'editar')" @click="unir" />
         <AppButton label="Cambio de moneda" icon="pi pi-arrow-right-arrow-left" size="small" severity="secondary" :no-permission="!auth.can('contabilidad', 'crear')" @click="cambioVisible = true" />
-        <AppButton label="Nueva partida" icon="pi pi-plus" size="small" :no-permission="!auth.can('contabilidad', 'crear')" @click="nueva" />
+        <AppButton label="Nuevo gasto" icon="pi pi-plus" size="small" severity="secondary" :no-permission="!auth.can('contabilidad', 'crear')" @click="nueva('GastoOperativo')" />
+        <AppButton label="Nueva partida" icon="pi pi-plus" size="small" :no-permission="!auth.can('contabilidad', 'crear')" @click="nueva()" />
       </div>
     </div>
 
@@ -268,7 +304,11 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
           <label for="partidas-hasta">Hasta</label>
           <AppDatePicker id="partidas-hasta" v-model="filters.hasta" />
         </div>
-        <div class="field col-12 md:col-8 xl:col-2">
+        <div class="field col-12 md:col-6 xl:col-2">
+          <label for="partidas-fuera">Fuera de Caja</label>
+          <Select id="partidas-fuera" v-model="filters.fueraDeCaja" :options="opcionesFueraDeCaja" option-label="label" option-value="value" show-clear placeholder="Todas" />
+        </div>
+        <div class="field col-12 md:col-6 xl:col-2">
           <label for="partidas-buscar">Buscar</label>
           <InputText id="partidas-buscar" v-model="filters.buscar" type="search" placeholder="Concepto, detalle o nota" />
           <small v-if="filters.buscar.trim() && !isSearchFilterActive(filters.buscar)" class="text-color-secondary">Escribí al menos 3 caracteres</small>
@@ -302,6 +342,15 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
           <em>De los cobros del filtro. No cambian el flujo (F-21).</em>
         </article>
       </div>
+      <div v-if="totales?.fueraDeCaja && (totales.fueraDeCaja.ars.cantidad || totales.fueraDeCaja.usd.cantidad)" class="card partidas-fuera mb-3">
+        <b>Registros fuera de Caja</b> <small class="text-color-secondary">(no suman a ingresos ni egresos, ni a ningún saldo · F-19)</small>
+        <span v-for="m in (['usd', 'ars'] as const)" :key="m">
+          <template v-if="totales.fueraDeCaja[m].cantidad">
+            {{ m === 'usd' ? 'Dólares' : 'Pesos' }}: +{{ formatMoneda(totales.fueraDeCaja[m].ingresos, m === 'usd' ? 'USD' : 'ARS') }} /
+            −{{ formatMoneda(totales.fueraDeCaja[m].egresos, m === 'usd' ? 'USD' : 'ARS') }} · {{ pluralize(totales.fueraDeCaja[m].cantidad, 'registro', 'registros') }}
+          </template>
+        </span>
+      </div>
 
       <div class="flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
         <small v-if="seleccion.length" class="text-color-secondary">
@@ -325,7 +374,7 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
               <p class="text-color-secondary mb-3">
                 {{ hayFiltros ? 'Probá ajustar los filtros.' : 'Cargá los ingresos y egresos previstos (financiamiento, importación, impuestos…) para verlos en el flujo.' }}
               </p>
-              <AppButton v-if="!hayFiltros && auth.can('contabilidad', 'crear')" label="Nueva partida" icon="pi pi-plus" size="small" @click="nueva" />
+              <AppButton v-if="!hayFiltros && auth.can('contabilidad', 'crear')" label="Nueva partida" icon="pi pi-plus" size="small" @click="nueva()" />
             </div>
           </template>
           <Column selection-mode="multiple" header-style="width: 2.5rem" :pt="{ headerCheckbox: { style: 'display:none' } }" />
@@ -364,12 +413,15 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
           <Column field="estado" header="Estado" sortable>
             <template #body="{ data: p }">
               <Tag :value="estadoVisible(p)" :severity="severidadPartida(estadoVisible(p))" />
+              <Tag v-if="p.fueraDeCaja" value="Fuera de Caja" severity="warn" class="ml-1"
+                title="Registro fuera de Caja (F-19): un hecho que no pasó por Caja. No suma al flujo ni a ningún saldo." />
             </template>
           </Column>
           <Column header="" body-class="cell-actions">
             <template #body="{ data: p }">
               <div class="flex gap-1 align-items-center">
                 <template v-if="p.estado !== 'Anulada'">
+                  <AppButton v-if="puedeRegistrar && !motivoNoRegistrarEnCaja(p)" label="Registrar en Caja" size="small" text @click="registrar(p)" />
                   <AppButton v-if="!p.movimientoCajaId && auth.can('contabilidad', 'conciliar')" label="Conciliar" size="small" text @click="conciliar(p)" />
                   <AppButton v-if="p.movimientoCajaId && auth.can('contabilidad', 'conciliar')" label="Desconciliar" size="small" text severity="secondary" @click="desconciliar(p)" />
                   <AppButton v-if="auth.can('contabilidad', 'editar')" text rounded severity="secondary" aria-label="Editar partida" @click="editar(p)">
@@ -388,7 +440,8 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
       </div>
     </template>
 
-    <PartidaDialog v-model:visible="dialogVisible" :partida="editando" :hoy="hoy" @saved="guardada" />
+    <PartidaDialog v-model:visible="dialogVisible" :partida="editando" :hoy="hoy" :rubro-inicial="rubroNueva" @saved="guardada" />
+    <RegistrarCajaDialog v-model:visible="registrarVisible" :partida="aRegistrar" :hoy="hoy" @saved="registrada" />
     <ConciliarDialog v-model:visible="conciliarVisible" :partida="aConciliar" @saved="conciliada" />
     <CambioMonedaDialog v-model:visible="cambioVisible" :hoy="hoy" @saved="cambioCreado" />
   </section>
@@ -397,5 +450,6 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
 <style scoped>
 .partidas-totales { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
 .partidas-totales .metric strong { font-size: 18px; }
+.partidas-fuera { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; padding: 10px 14px; font-size: 13px; border-left: 4px solid #c9a227; }
 @media (max-width: 650px) { .partidas-totales { grid-template-columns: 1fr; } }
 </style>

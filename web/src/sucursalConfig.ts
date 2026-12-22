@@ -32,3 +32,17 @@ export function usaContabilidadActiva(
 ) {
   return active ? active.usaContabilidad === true : user?.usaContabilidad === true
 }
+
+/**
+ * Fase 3b: con Contabilidad activa, los gastos se cargan en Contabilidad → Partidas. El menú "Gastos" se oculta y /gastos
+ * lleva a Partidas con el filtro de gastos (el backend rechaza altas, ediciones y bajas en /api/gastos; la lista sigue).
+ */
+export function gastosEnContabilidad(
+  active: { usaContabilidad?: boolean } | null | undefined,
+  user: { usaContabilidad?: boolean } | null | undefined,
+) {
+  return usaContabilidadActiva(active, user)
+}
+
+/** A dónde lleva /gastos cuando los gastos se cargan en Contabilidad. */
+export const RUTA_GASTOS_EN_CONTABILIDAD = { path: '/contabilidad/partidas', query: { rubro: 'GastoOperativo' } } as const

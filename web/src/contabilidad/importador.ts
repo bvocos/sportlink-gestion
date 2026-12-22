@@ -3,7 +3,7 @@ import type { Moneda, Rubro } from './contabilidad'
 /** Qué pasa con cada partida propuesta por la planilla (mismo nombre que en el backend). */
 export const DESTINOS = [
   'NuevaPendiente', 'Conciliada', 'Anulada', 'Actualizada', 'YaImportada', 'Protegida',
-  'CubiertaPorCuota', 'CubiertaPorCobro', 'SinMovimiento', 'Ambigua', 'NoSeImporta', 'Omitida',
+  'CubiertaPorCuota', 'CubiertaPorCobro', 'SinMovimiento', 'Ambigua', 'NoSeImporta', 'Omitida', 'FueraDeCaja',
 ] as const
 export type Destino = (typeof DESTINOS)[number]
 
@@ -20,10 +20,11 @@ export const ETIQUETAS_DESTINO: Record<Destino, string> = {
   Ambigua: 'Candidatos ambiguos',
   NoSeImporta: 'No se importa',
   Omitida: 'Omitida por error',
+  FueraDeCaja: 'Registro fuera de Caja',
 }
 
 /** Destinos que escriben algo en la base al importar. */
-export const DESTINOS_QUE_ESCRIBEN: readonly Destino[] = ['NuevaPendiente', 'Conciliada', 'Anulada', 'Actualizada']
+export const DESTINOS_QUE_ESCRIBEN: readonly Destino[] = ['NuevaPendiente', 'Conciliada', 'Anulada', 'Actualizada', 'FueraDeCaja']
 
 export interface FilaReporte {
   hoja: string
@@ -113,7 +114,13 @@ export interface ReporteImportacion {
   resumen: Record<string, number>
   creadas: string[]
   actualizadas: string[]
+  /** Fase 3b: si la corrida guardó los hechos sin movimiento como registros fuera de Caja (F-19). */
+  guardarFueraDeCaja?: boolean
+  /** Registros fuera de Caja que deja la corrida, por hoja, rubro y moneda. */
+  fueraDeCaja?: TotalFueraDeCaja[]
 }
+
+export interface TotalFueraDeCaja { hoja: string; rubro: Rubro; moneda: Moneda; cantidad: number; total: number }
 
 /** Listas para decidir (§5): hechos sin Caja, ambiguos y cobros pendientes sin cuota ni venta. */
 export const LISTAS = {
@@ -121,6 +128,7 @@ export const LISTAS = {
   ambiguas: 'Candidatos ambiguos',
   revisar: 'Pendientes sin cuota ni venta',
   protegidas: 'Con diferencias que no se tocan',
+  fueraDeCaja: 'Registros fuera de Caja',
 } as const
 export type Lista = keyof typeof LISTAS
 
@@ -141,6 +149,7 @@ export function enLista(fila: FilaReporte, lista: Lista) {
     case 'ambiguas': return fila.destino === 'Ambigua'
     case 'revisar': return fila.revisar
     case 'protegidas': return fila.destino === 'Protegida'
+    case 'fueraDeCaja': return fila.destino === 'FueraDeCaja'
   }
 }
 
@@ -168,6 +177,7 @@ export function cambiosAlImportar(reporte: Pick<ReporteImportacion, 'resumen'>) 
     conciliadas: cantidad(reporte, 'Conciliada'),
     anuladas: cantidad(reporte, 'Anulada'),
     actualizadas: cantidad(reporte, 'Actualizada'),
+    fueraDeCaja: cantidad(reporte, 'FueraDeCaja'),
     total: DESTINOS_QUE_ESCRIBEN.reduce((s, d) => s + cantidad(reporte, d), 0),
   }
 }
@@ -181,6 +191,7 @@ export function mensajeConfirmacion(reporte: ReporteImportacion) {
     c.conciliadas && `${c.conciliadas} conciliada${c.conciliadas === 1 ? '' : 's'} con Caja`,
     c.anuladas && `${c.anuladas} anulada${c.anuladas === 1 ? '' : 's'}`,
     c.actualizadas && `${c.actualizadas} actualizada${c.actualizadas === 1 ? '' : 's'}`,
+    c.fueraDeCaja && `${c.fueraDeCaja} registro${c.fueraDeCaja === 1 ? '' : 's'} fuera de Caja (no suman al flujo)`,
   ].filter(Boolean)
   const afuera = cantidad(reporte, 'SinMovimiento') + cantidad(reporte, 'Ambigua') + cantidad(reporte, 'Omitida')
   return `Se van a escribir ${c.total} partida${c.total === 1 ? '' : 's'} (${partes.join(', ')}). `

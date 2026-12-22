@@ -34,7 +34,7 @@ import { http } from './shared/api/httpClient'
 import DolarBlueWidget from './shared/components/DolarBlueWidget.vue'
 import Select from 'primevue/select'
 import { branchContext } from './branchContext'
-import { usaContabilidadActiva, usaImportacionesActivas, usaPedidosActivos } from './sucursalConfig'
+import { gastosEnContabilidad, usaContabilidadActiva, usaImportacionesActivas, usaPedidosActivos } from './sucursalConfig'
 import { registerConfirmHandler, registerToastHandler } from '@/shared/feedbackBridge'
 
 const confirm = useConfirm()
@@ -126,7 +126,8 @@ const groups = computed(() => allGroups
       usaImportacionesActivas(branchContext.state.active, auth.state.user)).filter(item => item.to !== '/pedidos' ||
       usaPedidosActivos(branchContext.state.active, auth.state.user)).filter(item => !item.to.startsWith('/contabilidad') ||
       usaContabilidadActiva(branchContext.state.active, auth.state.user)).filter(item => item.to !== '/contabilidad/importar' ||
-      auth.state.user?.importadorPlanillaHabilitado === true).filter(item => item.admin
+      auth.state.user?.importadorPlanillaHabilitado === true).filter(item => item.to !== '/gastos' ||
+      !gastosEnContabilidad(branchContext.state.active, auth.state.user)).filter(item => item.admin
       ? auth.state.user?.rol === 'Administrador'
       : !item.permission || auth.can(item.permission, item.action ?? 'ver')),
   }))
