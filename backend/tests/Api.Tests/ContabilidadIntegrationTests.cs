@@ -609,7 +609,7 @@ public sealed partial class ContabilidadIntegrationTests
         return rows;
     }
 
-    private static async Task WithDatabase(string prefix, Func<BranchApiFactory, Task> test)
+    private static async Task WithDatabase(string prefix, Func<BranchApiFactory, Task> test, IReadOnlyDictionary<string, string?>? settings = null)
     {
         var master = SqlIntegrationEnvironment.ConnectionOrSkip(); if (master is null) return;
         var name = $"{prefix}_{Guid.NewGuid():N}";
@@ -619,7 +619,7 @@ public sealed partial class ContabilidadIntegrationTests
         {
             await using (var schema = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connection).Options))
                 await schema.Database.EnsureCreatedAsync();
-            await using var factory = new BranchApiFactory(connection); _ = factory.CreateClient();
+            await using var factory = new BranchApiFactory(connection, settings); _ = factory.CreateClient();
             await using (var scope = factory.Services.CreateAsyncScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

@@ -19,7 +19,7 @@ namespace Api.Tests;
 /// Importador de la planilla (Fase 2) contra la base: interruptor, flag y permiso; analizar no escribe; importar
 /// todo o nada sin tocar Caja, ventas, cuotas ni gastos; idempotencia; conciliación; cobros y cuotas; deshacer.
 /// </summary>
-public sealed class ImportadorPlanillaIntegrationTests
+public sealed partial class ImportadorPlanillaIntegrationTests
 {
     private static readonly Guid Sf = SeedData.SanFranciscoSucursalId;
     private static readonly Guid Ba = SeedData.BuenosAiresSucursalId;
@@ -385,13 +385,14 @@ public sealed class ImportadorPlanillaIntegrationTests
     }
 
     private static async Task<HttpResponseMessage> Subir(HttpClient client, string accion, byte[] bytes, bool confirmo = false,
-        string nombre = "planilla.xlsx", bool sinEncabezado = false, string? formato = null)
+        string nombre = "planilla.xlsx", bool sinEncabezado = false, string? formato = null, bool fueraDeCaja = false)
     {
         var form = new MultipartFormDataContent();
         var archivo = new ByteArrayContent(bytes);
         archivo.Headers.ContentType = new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         form.Add(archivo, "archivo", nombre);
         if (confirmo) form.Add(new StringContent("true"), "confirmo");
+        if (fueraDeCaja) form.Add(new StringContent("true"), "fueraDeCaja");
         var request = new HttpRequestMessage(HttpMethod.Post, $"/api/contabilidad/importador/{accion}{(formato is null ? "" : $"?formato={formato}")}") { Content = form };
         if (!sinEncabezado) request.Headers.Add("X-Requested-With", "XMLHttpRequest");
         return await client.SendAsync(request);

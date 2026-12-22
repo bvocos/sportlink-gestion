@@ -48,6 +48,8 @@ public sealed class GranularEndpointAuthorizationTests
         { "GET", "/api/contabilidad/partidas/{id:guid}/candidatos-caja", "contabilidad.conciliar" },
         { "POST", "/api/contabilidad/partidas/{id:guid}/conciliar", "contabilidad.conciliar" },
         { "POST", "/api/contabilidad/partidas/{id:guid}/desconciliar", "contabilidad.conciliar" },
+        { "POST", "/api/contabilidad/partidas/{id:guid}/registrar-caja", "contabilidad.conciliar" },
+        { "POST", "/api/contabilidad/gastos/migrar", "contabilidad.configurar" },
         { "GET", "/api/contabilidad/config", "contabilidad.ver" },
         { "PUT", "/api/contabilidad/config", "contabilidad.configurar" },
         { "POST", "/api/contabilidad/importador/analizar", "contabilidad.importar" },
