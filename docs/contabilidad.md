@@ -67,9 +67,136 @@ Con el flag apagado, todo `/api/contabilidad/*` responde 404 y el menú no apare
   - Con la fórmula correcta, el saldo final en pesos pasa de +216.161,52 a −122.751,08.
   - El sistema suma cada moneda por separado. Hay un test de regresión que lo cubre.
 
+## Importador de la planilla (Fase 2)
+
+Carga las partidas de San Francisco desde la planilla "SPORTLINK | Flujo de Fondos" (.xlsx). Está en Contabilidad → Importar planilla.
+
+### Qué hace y qué no
+
+- Solo crea o actualiza partidas y las concilia con movimientos de Caja que ya existen.
+  - `ExternalKey = planilla:{hoja}:{fila}`.
+  - Se agrega `:ARS` o `:USD` cuando una fila da dos partidas.
+- Nunca crea ni modifica movimientos de Caja, Ventas, Cuotas, Gastos ni cobros.
+- No convierte monedas, no crea categorías ni campos.
+- Lee los valores calculados de las celdas, no las fórmulas.
+- Ubica las columnas por el texto del encabezado. Si un encabezado no se reconoce, esa hoja no se importa.
+- No se importan Importacion, Negocio ni Feriados. "Flujo diario" solo se revisa: se buscan filas sin fórmula.
+- No hay migración ni cambios de esquema.
+
+### Endpoints (`/api/contabilidad/importador`)
+
+- **`POST /analizar`** (multipart, campo `archivo`):
+  - Es una vista previa y no guarda nada.
+  - Ejecuta el mismo plan dentro de una transacción que después se descarta. Por eso el efecto que muestra sobre el flujo es el real.
+  - Con `?formato=csv` devuelve el reporte en CSV: separador `;`, con BOM, y las celdas que empiezan con `=`, `+`, `-` o `@` neutralizadas.
+- **`POST /importar`** (`confirmo=true`):
+  - Es todo o nada y toma un lock por sucursal.
+  - Devuelve el reporte y los ids creados.
+- **`POST /deshacer`** (`{"confirmo":true}`): desconcilia y borra solo las partidas `planilla:*` de la sucursal.
+- Las tres exigen el header `X-Requested-With`.
+- Límites:
+
+  | Límite | Máximo |
+  |---|---|
+  | Archivo | 10 MB |
+  | Descomprimido | 150 MB |
+  | Filas | 5000 |
+  | Columnas | 60 |
+
+- Cada importación y cada deshacer queda en la auditoría con usuario, fecha, archivo y resumen.
+
+### Acceso
+
+- **Acción `contabilidad.importar`:**
+  - Es sensible y requiere el flag `usaContabilidad`.
+  - No tiene `HeredaDe`, así que nadie la tiene por defecto. Hay que asignarla a mano desde Permisos.
+- **Interruptor de entorno `Contabilidad__ImportadorPlanilla__Habilitado`** (por defecto `false`). Apagado:
+  - Todo `/api/contabilidad/importador/*` responde 404. Lo hace un middleware que corre antes de la autenticación.
+  - `/auth/me` informa `importadorPlanillaHabilitado=false` y la pantalla queda oculta.
+- **Se prende solo en develop:**
+  - En Railway, en el proyecto y entorno de develop, se define la variable `Contabilidad__ImportadorPlanilla__Habilitado=true` en el servicio sportlink-app. El cambio de variable redespliega el servicio.
+  - En producción la variable no se define.
+
+### Mapeo
+
+| Hoja | Rubro |
+|---|---|
+| Financiamiento | Financiamiento (ingreso) |
+| Ventas confirmadas, Deudores | CobroVenta |
+| Ventas proyectadas | VentaProyectada (solo Pendiente) |
+| Gastos importación | GastoImportacion |
+| Salidas bancarias | SalidaBancaria (Banco + Concepto) |
+| Gastos operativos | GastoOperativo |
+| Impuestos | Impuesto (ARS directo + USD×TC) |
+| Otros egresos | OtroEgreso |
+
+**Monedas:**
+- Si la moneda de liquidación es USD, la partida es en USD por el importe USD.
+- Si es ARS, la partida toma el Total ARS calculado (USD×TC), más el ARS directo en las hojas donde la planilla lo suma aparte.
+- Si una fila liquidada en USD trae además ARS directo, da dos partidas.
+- Siempre se guarda la cotización.
+
+**Estados:**
+
+| Estado en la planilla | Qué hace el importador |
+|---|---|
+| Pendiente, Vencida, Vencido | Partida Pendiente |
+| Cobrado, Pagado, Pagada, Liquidado | Concilia con un único movimiento de Caja que cumpla todo esto: misma moneda, tipo coherente, mismo importe, ±7 días, sin conciliar y que no sea transferencia. Si no hay ninguno o hay varios, no crea nada y lo informa. |
+| Anulado, Anulada | Partida Anulada |
+| Vacío o desconocido | Lo informa |
+
+**Cobros:**
+- **Venta:** se busca por el código "Venta XXXXXXXX" (los 8 primeros caracteres hex del Id). Si no hay código, por cliente + importe + fecha cercana, y solo si da una única venta.
+- **Pendiente que coincide con una cuota pendiente** (±0,99 y ±3 días): no crea partida y se informa "ya cubierta por la cuota N°".
+- **Pendiente sin cuota:** se crea la partida marcada para revisar.
+- **Cobrado:** se concilia solo contra movimientos de esa venta.
+- **Comisión:** se informa y no se guarda.
+
+**Otras reglas:**
+- Los demás rubros no se concilian contra movimientos ligados a ventas, cuotas o cobros.
+- Si una venta proyectada deja de estar Pendiente y tenía una partida importada que nadie tocó, esa partida pasa a Anulada.
+
+### Reimportar
+
+- Una fila ya importada no se crea de nuevo.
+- Si cambió en la planilla y la partida sigue Pendiente, sin conciliar y sin edición manual, se actualiza.
+- Si está conciliada o se editó a mano, no se toca y se informa la diferencia (queda "protegida").
+- **Cómo se detecta la edición manual sin cambiar el esquema:**
+  - Cada importación guarda en su registro de auditoría (`Entidad = PlanillaFlujoFondos`, `DetalleJson.huellas`) una huella SHA-256 (16 hex) de cada partida.
+  - Si la partida actual no coincide con su última huella, se considera editada.
+  - Deshacer deja `huellas` vacío.
+
+### Reporte
+
+- **Conteos** por hoja y destino.
+- **Control de totales** por hoja y moneda: total de la planilla, total importado y diferencia.
+- **Defectos:**
+  - importes tipeados a mano en columnas de fórmula;
+  - Total ARS o Total USD faltante;
+  - filas del Flujo diario sin fórmula;
+  - moneda o TC faltante;
+  - fechas faltantes o imposibles;
+  - estado raro o vacío;
+  - datos sobre el encabezado o sin encabezado.
+- **Listas:**
+  - hechos sin movimiento de Caja;
+  - ambiguos;
+  - pendientes sin cuota o sin venta;
+  - protegidas;
+  - posibles pares de cambio de moneda;
+  - comisiones;
+  - partidas importadas que ya no están en la planilla.
+- **Efecto en el flujo, antes y después:** saldo de hoy, saldo mínimo y su fecha, días SIN CAJA y vencidos, por moneda.
+
+### Decisiones
+
+- **Importe de los cobros:** se usa la columna de entrada (Importe USD), no el total tipeado a mano en la columna de fórmula. La diferencia aparece como defecto "pisado a mano".
+- **La planilla real nunca entra al repo:** `*.xlsx` y el CSV de análisis están en `.gitignore`.
+- **Librería de lectura:** ClosedXML 0.105.1 (MIT).
+
 ## Puntos abiertos
 
 - **Gastos:** falta decidir cómo se integran al flujo, ya sea con un movimiento de Caja o como partida, sin cargarlos dos veces. Hasta entonces quedan como fila informativa.
-- **Importador de la planilla (Fase 2):** carga de los datos reales de San Francisco desde "SPORTLINK | Flujo de Fondos".
+- **Totales tipeados a mano en la planilla** (Ventas confirmadas!N, Deudores!K): falta decidir si valen esos totales o la columna de entrada, que es la que usa hoy el importador.
 - **Comisión de un cobro (Ventas confirmadas!H):** el sistema no la calcula en esta fase y no tiene fórmula en el catálogo.
 - **Links del detalle de una celda:** van a Ventas o Cuotas en general, no a la venta o cuota puntual. Esas pantallas no tienen una ruta de detalle y en esta fase no se crean.
