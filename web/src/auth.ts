@@ -16,6 +16,8 @@ export interface Session {
   usaPedidos?: boolean
   usaSeguimientoPresupuestos?: boolean
   usaContabilidad?: boolean
+  /** Interruptor de entorno del importador de la planilla (solo develop). */
+  importadorPlanillaHabilitado?: boolean
 }
 
 export type PermissionMatrix = Record<string, Record<string, boolean> | boolean>

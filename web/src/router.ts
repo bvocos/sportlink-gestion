@@ -51,6 +51,7 @@ const routes = [
   { path: '/contabilidad/partidas', component: () => import('./views/contabilidad/PartidasView.vue'), meta: { permission: 'contabilidad', title: 'Partidas' } },
   { path: '/contabilidad/formulas', component: () => import('./views/contabilidad/FormulasView.vue'), meta: { permission: 'contabilidad', title: 'Fórmulas y enlaces' } },
   { path: '/contabilidad/configuracion', component: () => import('./views/contabilidad/ConfiguracionContabilidadView.vue'), meta: { permission: 'contabilidad', action: 'configurar', title: 'Configuración de contabilidad' } },
+  { path: '/contabilidad/importar', component: () => import('./views/contabilidad/ImportarPlanillaView.vue'), meta: { permission: 'contabilidad', action: 'importar', importador: true, title: 'Importar planilla' } },
   { path: '/admin', component: () => import('./views/AdminView.vue'), meta: { permission: 'administracion', title: 'Productos' } },
   { path: '/usuarios', component: () => import('./views/UsuariosView.vue'), meta: { admin: true, title: 'Usuarios' } },
   { path: '/sucursales', component: () => import('./views/SucursalesView.vue'), meta: { admin: true, title: 'Sucursales' } },
@@ -101,6 +102,8 @@ function destino(to: RouteLocationNormalized) {
     return landingPage()
   if (to.path.startsWith('/contabilidad') &&
       !usaContabilidadActiva(branchContext.state.active, auth.state.user))
+    return landingPage()
+  if (to.meta.importador && auth.state.user.importadorPlanillaHabilitado !== true)
     return landingPage()
 
   const permission = to.meta.permission as string | undefined

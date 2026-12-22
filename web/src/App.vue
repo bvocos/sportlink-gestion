@@ -51,6 +51,7 @@ const faFlujo: AppIconClass = 'fa-solid fa-chart-line'
 const faPartidas: AppIconClass = 'fa-solid fa-list-check'
 const faFormulas: AppIconClass = 'fa-solid fa-square-root-variable'
 const faSliders: AppIconClass = 'fa-solid fa-sliders'
+const faImportar: AppIconClass = 'fa-solid fa-file-import'
 
 const open = ref(false)
 const collapsed = ref(localStorage.getItem('sidebar-collapsed') === 'true')
@@ -103,6 +104,7 @@ const allGroups: NavGroup[] = [
       { to: '/contabilidad/partidas', label: 'Partidas', icon: faPartidas, permission: 'contabilidad' },
       { to: '/contabilidad/formulas', label: 'Fórmulas y enlaces', icon: faFormulas, permission: 'contabilidad' },
       { to: '/contabilidad/configuracion', label: 'Configuración', icon: faSliders, permission: 'contabilidad', action: 'configurar' },
+      { to: '/contabilidad/importar', label: 'Importar planilla', icon: faImportar, permission: 'contabilidad', action: 'importar' },
     ],
   },
   {
@@ -123,7 +125,8 @@ const groups = computed(() => allGroups
     items: group.items.filter(item => item.to !== '/importaciones' ||
       usaImportacionesActivas(branchContext.state.active, auth.state.user)).filter(item => item.to !== '/pedidos' ||
       usaPedidosActivos(branchContext.state.active, auth.state.user)).filter(item => !item.to.startsWith('/contabilidad') ||
-      usaContabilidadActiva(branchContext.state.active, auth.state.user)).filter(item => item.admin
+      usaContabilidadActiva(branchContext.state.active, auth.state.user)).filter(item => item.to !== '/contabilidad/importar' ||
+      auth.state.user?.importadorPlanillaHabilitado === true).filter(item => item.admin
       ? auth.state.user?.rol === 'Administrador'
       : !item.permission || auth.can(item.permission, item.action ?? 'ver')),
   }))
