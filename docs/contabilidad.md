@@ -130,10 +130,14 @@ Carga las partidas de San Francisco desde la planilla "SPORTLINK | Flujo de Fond
 | Impuestos | Impuesto (ARS directo + USD×TC) |
 | Otros egresos | OtroEgreso |
 
-**Monedas:**
-- Si la moneda de liquidación es USD, la partida es en USD por el importe USD.
-- Si es ARS, la partida toma el Total ARS calculado (USD×TC), más el ARS directo en las hojas donde la planilla lo suma aparte.
-- Si una fila liquidada en USD trae además ARS directo, da dos partidas.
+**Importe y moneda:**
+- El importe de cada partida es lo que la planilla suma en su propio flujo: las columnas **Total ARS** y **Total USD** de la fila, aunque estén tipeadas a mano.
+- Una fila con Total ARS y Total USD da dos partidas.
+- Si falta el total de una moneda que las columnas de entrada sí tienen, se usa la entrada y se informa el defecto "Falta Total ARS/USD". Por ejemplo, en Impuestos, el ARS directo de una fila liquidada en USD.
+- Lo que dan las columnas de entrada es solo informativo:
+  - en USD, el importe de venta o el importe USD;
+  - en ARS, USD×TC más el ARS directo.
+- Cuando difiere del total, la fila del reporte lo muestra. Por ejemplo: "venta USD 27.104, cobrado USD 11.512".
 - Siempre se guarda la cotización.
 
 **Estados:**
@@ -169,9 +173,10 @@ Carga las partidas de San Francisco desde la planilla "SPORTLINK | Flujo de Fond
 ### Reporte
 
 - **Conteos** por hoja y destino.
-- **Control de totales** por hoja y moneda: total de la planilla, total importado y diferencia.
+- **Control de totales** por hoja y moneda: total importado, total de la planilla, diferencia y, como dato informativo, lo que suman las columnas de entrada.
 - **Defectos:**
-  - importes tipeados a mano en columnas de fórmula;
+  - importes tipeados a mano en columnas de fórmula que no son totales;
+  - totales tipeados distintos de la entrada: "Total distinto del importe de venta (informativo)", o "del importe" en las hojas de pagos. Es informativo: se importa el total;
   - Total ARS o Total USD faltante;
   - filas del Flujo diario sin fórmula;
   - moneda o TC faltante;
@@ -190,13 +195,12 @@ Carga las partidas de San Francisco desde la planilla "SPORTLINK | Flujo de Fond
 
 ### Decisiones
 
-- **Importe de los cobros:** se usa la columna de entrada (Importe USD), no el total tipeado a mano en la columna de fórmula. La diferencia aparece como defecto "pisado a mano".
+- **Importe de las partidas:** el total que la planilla cuenta en su flujo (Total ARS / Total USD), aunque esté tipeado a mano (decisión de Bruno, 22/12/2026). La columna de entrada queda informativa.
 - **La planilla real nunca entra al repo:** `*.xlsx` y el CSV de análisis están en `.gitignore`.
 - **Librería de lectura:** ClosedXML 0.105.1 (MIT).
 
 ## Puntos abiertos
 
 - **Gastos:** falta decidir cómo se integran al flujo, ya sea con un movimiento de Caja o como partida, sin cargarlos dos veces. Hasta entonces quedan como fila informativa.
-- **Totales tipeados a mano en la planilla** (Ventas confirmadas!N, Deudores!K): falta decidir si valen esos totales o la columna de entrada, que es la que usa hoy el importador.
 - **Comisión de un cobro (Ventas confirmadas!H):** el sistema no la calcula en esta fase y no tiene fórmula en el catálogo.
 - **Links del detalle de una celda:** van a Ventas o Cuotas en general, no a la venta o cuota puntual. Esas pantallas no tienen una ruta de detalle y en esta fase no se crean.
