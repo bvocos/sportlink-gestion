@@ -118,7 +118,30 @@ public sealed class ImportadorPlanillaRulesTests
         var venta = filas.Single(f => f.Hoja == "Ventas confirmadas");
         Assert.Equal("Pedido P-010 · 2 canchas", venta.Detalle);
         Assert.Equal(850m, venta.Comision);
+        Assert.Equal(6_100m, venta.ImporteVenta);
         Assert.Equal(EstadoFila.Hecho, venta.Estado);
+    }
+
+    [Fact]
+    public void Comision_SoloEnLasFilasQueLaTienen_ComoLaPlanilla()
+    {
+        var (_, filas, _) = Leer(new PlanillaSintetica()
+            // Sin importe pagado (la planilla da Comision = F − 0): no hay comisión, no se guarda nada.
+            .Fila("Ventas confirmadas", (RolColumna.Cliente, "A"), (RolColumna.Fecha, D), (RolColumna.ImporteVentaOriginal, 2_800m),
+                (RolColumna.ImporteUsd, 2_800m), (RolColumna.Moneda, "USD"), (RolColumna.Estado, "Cobrado"))
+            // Venta igual a lo pagado: comisión cero, no se guarda.
+            .Fila("Ventas confirmadas", (RolColumna.Cliente, "B"), (RolColumna.Fecha, D), (RolColumna.ImporteVentaOriginal, 1_000m), (RolColumna.ImportePagado, 1_000m),
+                (RolColumna.ImporteUsd, 1_000m), (RolColumna.Moneda, "USD"), (RolColumna.Estado, "Pendiente"))
+            // Lo pagado supera la venta: no se calcula.
+            .Fila("Ventas confirmadas", (RolColumna.Cliente, "C"), (RolColumna.Fecha, D), (RolColumna.ImporteVentaOriginal, 900m), (RolColumna.ImportePagado, 1_000m),
+                (RolColumna.ImporteUsd, 900m), (RolColumna.Moneda, "USD"), (RolColumna.Estado, "Pendiente"))
+            // Liquidada en pesos: la comisión queda en dólares, como en la planilla.
+            .Fila("Ventas confirmadas", (RolColumna.Cliente, "D"), (RolColumna.Fecha, D), (RolColumna.ImporteVentaOriginal, 2_400m), (RolColumna.ImportePagado, 1_900m),
+                (RolColumna.ImporteUsd, 2_400m), (RolColumna.Moneda, "ARS"), (RolColumna.Cotizacion, 1_615m), (RolColumna.Estado, "Cobrado")));
+        var porCliente = filas.Where(f => f.Hoja == "Ventas confirmadas").ToDictionary(f => f.Concepto);
+        foreach (var c in new[] { "A", "B", "C" }) { Assert.Null(porCliente[c].Comision); Assert.Null(porCliente[c].ImporteVenta); }
+        Assert.Equal((2_400m, 500m), (porCliente["D"].ImporteVenta!.Value, porCliente["D"].Comision!.Value));
+        Assert.Equal(MonedaCaja.ARS, porCliente["D"].Montos.Single().Moneda);
     }
 
     [Fact]

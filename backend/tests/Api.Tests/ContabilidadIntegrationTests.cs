@@ -20,7 +20,7 @@ namespace Api.Tests;
 /// Contabilidad, Fase 1: flag por sucursal, permisos, aislamiento, corte real/previsto en hoy, dos monedas,
 /// saldos y estados, cuotas, transferencias, vencidas, conciliación, detalle de celdas y migración.
 /// </summary>
-public sealed class ContabilidadIntegrationTests
+public sealed partial class ContabilidadIntegrationTests
 {
     private static readonly Guid Sf = SeedData.SanFranciscoSucursalId;
     private static readonly Guid Ba = SeedData.BuenosAiresSucursalId;

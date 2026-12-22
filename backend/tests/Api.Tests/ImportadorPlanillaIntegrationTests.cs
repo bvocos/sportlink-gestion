@@ -316,6 +316,58 @@ public sealed class ImportadorPlanillaIntegrationTests
         });
     }
 
+    // ── Fase 3a: comisión de cobro ────────────────────────────────────────────
+    [Fact]
+    public async Task Comision_SeGuardaEnLaPartida_EsIdempotente_YSeActualizaSiCambiaLoPagado()
+    {
+        await WithDatabase("ImpComision", Encendido, async factory =>
+        {
+            await SetFlag(factory, Sf, true);
+            byte[] Planilla(decimal pagado) => new PlanillaSintetica()
+                .Fila("Ventas confirmadas", (RolColumna.Cliente, "CON COMISION"), (RolColumna.Fecha, Hoy.AddDays(5)), (RolColumna.ImporteVentaOriginal, 6_100m),
+                    (RolColumna.ImportePagado, pagado), (RolColumna.ImporteUsd, 850m), (RolColumna.Moneda, "USD"), (RolColumna.Estado, "Pendiente"))
+                .Fila("Ventas confirmadas", (RolColumna.Cliente, "SIN COMISION"), (RolColumna.Fecha, Hoy.AddDays(6)), (RolColumna.ImporteUsd, 400m),
+                    (RolColumna.Moneda, "USD"), (RolColumna.Estado, "Pendiente"))
+                .Bytes();
+            using var admin = await LoginAdmin(factory, Sf);
+            var antes = await Conteos(factory);
+
+            var analisis = await Json(await Subir(admin, "analizar", Planilla(5_250m)));
+            var reportada = Assert.Single(analisis.GetProperty("comisiones").EnumerateArray());
+            Assert.Equal((850m, 6_100m, false), (reportada.GetProperty("importe").GetDecimal(), reportada.GetProperty("importeVenta").GetDecimal(), reportada.GetProperty("guardada").GetBoolean()));
+            Assert.Equal(0, await Contar(factory, db => db.Partidas));
+
+            var v1 = await Json(await Subir(admin, "importar", Planilla(5_250m), confirmo: true));
+            Assert.Equal(2, Resumen(v1)["NuevaPendiente"]);
+            Assert.True(Assert.Single(v1.GetProperty("comisiones").EnumerateArray()).GetProperty("guardada").GetBoolean());
+            async Task<(decimal? Venta, decimal? Comision, decimal Importe)> Guardado(string concepto)
+            {
+                await using var scope = factory.Services.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var p = await db.Partidas.IgnoreQueryFilters().SingleAsync(x => x.Concepto == concepto);
+                return (p.ImporteVenta, p.Comision, p.Importe);
+            }
+            Assert.Equal((6_100m, 850m, 850m), await Guardado("CON COMISION"));
+            Assert.Equal((null, null, 400m), await Guardado("SIN COMISION"));
+
+            // La misma planilla otra vez: nada cambia.
+            var v2 = await Json(await Subir(admin, "importar", Planilla(5_250m), confirmo: true));
+            Assert.Equal(2, Resumen(v2)["YaImportada"]);
+            var analisisGuardada = await Json(await Subir(admin, "analizar", Planilla(5_250m)));
+            Assert.True(Assert.Single(analisisGuardada.GetProperty("comisiones").EnumerateArray()).GetProperty("guardada").GetBoolean());
+
+            // Cambia lo pagado al proveedor: la pendiente sin tocar se actualiza (el importe del cobro no cambia).
+            var v3 = await Json(await Subir(admin, "importar", Planilla(5_300m), confirmo: true));
+            Assert.Equal("Actualizada", Fila(v3, 4, "Ventas confirmadas").GetProperty("destino").GetString());
+            Assert.Equal("YaImportada", Fila(v3, 5, "Ventas confirmadas").GetProperty("destino").GetString());
+            Assert.Contains("comisión", Fila(v3, 4, "Ventas confirmadas").GetProperty("motivo").GetString());
+            Assert.Equal((6_100m, 800m, 850m), await Guardado("CON COMISION"));
+
+            var despues = await Conteos(factory);
+            Assert.Equal(antes with { Partidas = 2, Auditoria = despues.Auditoria }, despues);
+        });
+    }
+
     // ── Ayudas ────────────────────────────────────────────────────────────────
 
     private sealed record ConteosBase(int Partidas, int Auditoria, int Ventas, int Cuotas, int Movimientos, int Gastos, int Cobros);

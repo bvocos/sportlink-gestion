@@ -81,7 +81,12 @@ public sealed class ContabilidadRulesTests
         Assert.Equal(TipoPartida.Ingreso, PartidaRules.TipoDe(RubroPartida.VentaProyectada));
         foreach (var r in new[] { RubroPartida.GastoImportacion, RubroPartida.SalidaBancaria, RubroPartida.GastoOperativo, RubroPartida.Impuesto, RubroPartida.OtroEgreso })
             Assert.Equal(TipoPartida.Egreso, PartidaRules.TipoDe(r));
-        foreach (var r in Enum.GetValues<RubroPartida>()) Assert.Equal(r.ToString(), PartidaRules.ColumnaPrevista(r).ToString());
+        foreach (var r in Enum.GetValues<RubroPartida>().Where(r => r != RubroPartida.CambioMoneda)) Assert.Equal(r.ToString(), PartidaRules.ColumnaPrevista(r).ToString());
+        // Fase 3a: el cambio de moneda no fija el tipo (cada pata guarda el suyo) y va a la columna de cambio y transferencias.
+        Assert.Null(PartidaRules.TipoFijo(RubroPartida.CambioMoneda));
+        Assert.Throws<ArgumentException>(() => PartidaRules.TipoDe(RubroPartida.CambioMoneda));
+        Assert.Equal(ColumnaFlujo.CambioMonedaYTransferencias, PartidaRules.ColumnaPrevista(RubroPartida.CambioMoneda));
+        Assert.Equal(ColumnaFlujo.CambioMonedaYTransferencias, PartidaRules.ColumnaReal(RubroPartida.CambioMoneda));
         Assert.Equal(ColumnaFlujo.CobroVenta, PartidaRules.ColumnaReal(RubroPartida.VentaProyectada));
         Assert.Equal(272.00m, PartidaRules.ImporteUsd(340_000, MonedaCaja.ARS, 1250));
         Assert.Null(PartidaRules.ImporteUsd(340_000, MonedaCaja.ARS, null));
