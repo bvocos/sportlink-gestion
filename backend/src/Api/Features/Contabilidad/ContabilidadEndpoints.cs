@@ -188,6 +188,9 @@ public static class ContabilidadEndpoints
         "rubro" => desc ? q.OrderByDescending(x => x.Rubro) : q.OrderBy(x => x.Rubro),
         "concepto" => desc ? q.OrderByDescending(x => x.Concepto) : q.OrderBy(x => x.Concepto),
         "estado" => desc ? q.OrderByDescending(x => x.Estado) : q.OrderBy(x => x.Estado),
+        // Sin venta o sin comisión, siempre al final (Postgres pone los NULL primero al ordenar descendente).
+        "importeventa" => desc ? q.OrderBy(x => x.ImporteVenta == null).ThenByDescending(x => x.ImporteVenta) : q.OrderBy(x => x.ImporteVenta == null).ThenBy(x => x.ImporteVenta),
+        "comision" => desc ? q.OrderBy(x => x.Comision == null).ThenByDescending(x => x.Comision) : q.OrderBy(x => x.Comision == null).ThenBy(x => x.Comision),
         _ => desc ? q.OrderByDescending(x => x.Fecha).ThenByDescending(x => x.CreatedAt) : q.OrderBy(x => x.Fecha).ThenBy(x => x.CreatedAt)
     };
 

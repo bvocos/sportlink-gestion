@@ -52,6 +52,11 @@ public sealed partial class ContabilidadIntegrationTests
             var lista = await admin.GetFromJsonAsync<JsonElement>("/api/contabilidad/partidas");
             Assert.Equal(850, lista.GetProperty("totales").GetProperty("comisionesUsd").GetDecimal());
             Assert.Equal(1_150, lista.GetProperty("totales").GetProperty("usd").GetProperty("ingresos").GetDecimal());
+            foreach (var desc in new[] { "true", "false" })
+            {
+                var ordenada = await admin.GetFromJsonAsync<JsonElement>($"/api/contabilidad/partidas?orden=comision&desc={desc}");
+                Assert.Equal(850, ordenada.GetProperty("items")[0].GetProperty("comision").GetDecimal()); // las que no tienen, al final
+            }
 
             // El flujo cuenta lo cobrado (850 + 300), nunca la comisión ni la venta.
             var fila = Fila(await Flujo(admin, Hoy, Hoy.AddDays(10)), dia);
