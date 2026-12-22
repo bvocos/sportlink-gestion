@@ -423,6 +423,11 @@ public sealed class Partida : AuditableEntity, ISucursalScoped
     public decimal? Comision { get; set; }
     /// <summary>Las dos patas de un cambio de moneda comparten este id (rubro CambioMoneda).</summary>
     public Guid? GrupoCambioId { get; set; }
+    /// <summary>
+    /// Registro histórico de un hecho que ocurrió pero nunca pasó por Caja (Fase 3b): Realizada, sin movimiento y
+    /// fuera del flujo (ni real ni previsto, no vence). Conciliarla o registrarla en Caja lo apaga.
+    /// </summary>
+    public bool FueraDeCaja { get; set; }
     /// <summary>Clave del importador de la planilla (Fase 2). Única por sucursal.</summary>
     public string? ExternalKey { get; set; }
 }

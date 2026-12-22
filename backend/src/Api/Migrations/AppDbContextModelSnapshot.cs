@@ -764,6 +764,11 @@ namespace Api.Migrations
                     b.Property<DateOnly?>("FechaReal")
                         .HasColumnType("date");
 
+                    b.Property<bool>("FueraDeCaja")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<Guid?>("GrupoCambioId")
                         .HasColumnType("uuid");
 
