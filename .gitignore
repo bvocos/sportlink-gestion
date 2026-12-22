@@ -40,3 +40,10 @@ Thumbs.db
 *.sportlink-copia.env
 produccion-*.sql
 develop-antes-de-copiar-*
+
+# Planillas reales (Flujo de Fondos y otras): nunca se versionan. Los tests generan planillas sintéticas en memoria.
+*.xlsx
+*.xlsm
+*.xls
+~$*.xlsx
+analisis-planilla-*.csv
