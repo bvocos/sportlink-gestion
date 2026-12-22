@@ -66,8 +66,18 @@ export interface HojaReporte {
 }
 
 export interface DefectoPlanilla { hoja: string; fila: number | null; columna: string | null; tipo: string; mensaje: string }
-export interface ParCambio { fecha: string; filaFinanciamiento: number; filaSalidaBancaria: number; ars: number; usd: number; cotizacion: number | null }
-export interface ComisionReporte { hoja: string; fila: number; concepto: string; importe: number }
+/** Par sugerido. Los ids son de partidas que ya existen (al analizar, solo las ya importadas): con los dos se puede unir. */
+export interface ParCambio {
+  fecha: string; filaFinanciamiento: number; filaSalidaBancaria: number; ars: number; usd: number; cotizacion: number | null
+  partidaFinanciamientoId?: string | null; partidaSalidaId?: string | null
+}
+/** Comisión de cobro (F-21), en USD. guardada: quedó en la partida del cobro. */
+export interface ComisionReporte { hoja: string; fila: number; concepto: string; importe: number; importeVenta?: number | null; guardada?: boolean }
+
+/** Un par se puede unir como cambio si sus dos partidas ya existen. */
+export function parUnible(p: ParCambio) {
+  return !!p.partidaFinanciamientoId && !!p.partidaSalidaId
+}
 
 export interface EfectoMoneda {
   saldoHoy: number | null

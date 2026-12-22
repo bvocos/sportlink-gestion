@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import Checkbox from 'primevue/checkbox'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
 import InputText from 'primevue/inputtext'
@@ -22,8 +23,10 @@ import { isSearchFilterActive, searchQuery, useDebouncedSearch, useImmediateFilt
 import { TABLE_ROWS_OPTIONS, tableFirst, type DataTablePageEvent } from '@/shared/tablePagination'
 import PartidaDialog from '@/contabilidad/PartidaDialog.vue'
 import ConciliarDialog from '@/contabilidad/ConciliarDialog.vue'
+import CambioMonedaDialog from '@/contabilidad/CambioMonedaDialog.vue'
+import { unirComoCambio } from '@/contabilidad/api'
 import {
-  ESTADOS_PARTIDA, ETIQUETAS_RUBRO, RUBROS, estadoVisible, formatFecha, formatMoneda, severidadPartida,
+  ESTADOS_PARTIDA, ETIQUETAS_RUBRO, RUBROS, estadoVisible, formatFecha, formatMoneda, motivoNoUnir, severidadPartida, textoComision,
 } from '@/contabilidad/contabilidad'
 
 const route = useRoute()
@@ -33,7 +36,7 @@ const hoy = isoDate()
 type Totales = { ingresos: number; egresos: number; cantidad: number }
 const items = ref<any[]>([])
 const total = ref(0)
-const totales = ref<{ ars: Totales; usd: Totales } | null>(null)
+const totales = ref<{ ars: Totales; usd: Totales; comisionesUsd: number } | null>(null)
 const page = ref(1)
 const pageSize = ref(20)
 const first = computed(() => tableFirst(page.value, pageSize.value))
@@ -71,6 +74,8 @@ async function load(reset = false) {
     items.value = data.items
     total.value = data.total
     totales.value = data.totales
+    // La selección (para unir como cambio) sigue solo con las filas que siguen en la página, ya actualizadas.
+    seleccion.value = data.items.filter((i: any) => seleccion.value.some(s => s.id === i.id))
   } catch (e: any) {
     loadError.value = apiErrorMessage(e, 'No se pudieron cargar las partidas.')
   } finally {
@@ -139,7 +144,10 @@ function conciliada() {
 }
 
 async function desconciliar(p: any) {
-  if (!await confirmAction({ title: 'Desconciliar', message: `“${p.concepto}” vuelve a quedar pendiente y el movimiento de Caja queda libre. ¿Seguimos?`, confirmText: 'Desconciliar' })) return
+  const pata = p.rubro === 'CambioMoneda'
+    ? ' Es una pata de un cambio de moneda: solo se desconcilia esta pata. La otra sigue como está (conciliada o pendiente); desconciliala aparte si hace falta.'
+    : ''
+  if (!await confirmAction({ title: 'Desconciliar', message: `“${p.concepto}” vuelve a quedar pendiente y el movimiento de Caja queda libre.${pata} ¿Seguimos?`, confirmText: 'Desconciliar' })) return
   try {
     await http.post(`/contabilidad/partidas/${p.id}/desconciliar`)
     load()
@@ -169,6 +177,46 @@ async function eliminar(p: any) {
   }
 }
 
+// ── Cambio de moneda (F-22) ─────────────────────────────────────────────
+const cambioVisible = ref(false)
+const seleccion = ref<any[]>([])
+const motivoUnir = computed(() => motivoNoUnir(seleccion.value))
+const uniendo = ref(false)
+
+function cambioCreado() {
+  notify('Cambio de moneda cargado: dos patas, una en cada moneda.', 'success')
+  load()
+}
+
+async function unir() {
+  if (motivoUnir.value) return
+  const [a, b] = seleccion.value
+  const linea = (p: any) => `“${p.concepto}” (${p.tipo === 'Ingreso' ? 'entra' : 'sale'} ${formatMoneda(p.importe, p.moneda)}, ${formatFecha(p.fecha)})`
+  if (!await confirmAction({
+    title: 'Unir como cambio de moneda',
+    message: `${linea(a)} y ${linea(b)} pasan al rubro Cambio de moneda, con la cotización que sale de los dos importes. Cada una conserva su fecha, su moneda y su importe; si alguna tenía comisión, se borra. ¿Unir?`,
+    confirmText: 'Unir',
+  })) return
+  uniendo.value = true
+  try {
+    const r = await unirComoCambio([a.id, b.id])
+    notify(`Unidas como cambio de moneda (cotización ${formatMoneda(r.cotizacion, 'ARS')}).`, 'success')
+    seleccion.value = []
+    load()
+  } catch (e: any) {
+    notify(apiErrorMessage(e, 'No se pudieron unir.'))
+  } finally {
+    uniendo.value = false
+  }
+}
+
+// Columnas opcionales de la comisión (F-21): informativas, no cambian el flujo.
+const verComision = ref(localStorage.getItem('contabilidad.partidas.verComision') === '1')
+function alternarComision(v: boolean) {
+  verComision.value = v
+  localStorage.setItem('contabilidad.partidas.verComision', v ? '1' : '0')
+}
+
 const hayFiltros = computed(() => {
   const f = filters.value
   return !!(f.rubro || f.estado || f.moneda || f.desde || f.hasta || searchQuery(f.buscar))
@@ -190,6 +238,10 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
       </p>
       <div class="flex gap-2">
         <AppButton label="Exportar CSV" :icon="faDownload" size="small" severity="secondary" :loading="exportando" :no-permission="!auth.can('contabilidad', 'exportar')" @click="exportar" />
+        <AppButton v-if="seleccion.length" :label="`Unir como cambio (${seleccion.length})`" size="small" severity="secondary" :loading="uniendo"
+          :disabled="!!motivoUnir" :title="motivoUnir ?? 'Unir las dos partidas como las patas de un cambio de moneda'"
+          :no-permission="!auth.can('contabilidad', 'editar')" @click="unir" />
+        <AppButton label="Cambio de moneda" icon="pi pi-arrow-right-arrow-left" size="small" severity="secondary" :no-permission="!auth.can('contabilidad', 'crear')" @click="cambioVisible = true" />
         <AppButton label="Nueva partida" icon="pi pi-plus" size="small" :no-permission="!auth.can('contabilidad', 'crear')" @click="nueva" />
       </div>
     </div>
@@ -244,12 +296,29 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
           <strong>+{{ formatMoneda(totales.usd.ingresos, 'USD') }} / −{{ formatMoneda(totales.usd.egresos, 'USD') }}</strong>
           <em>{{ pluralize(totales.usd.cantidad, 'partida', 'partidas') }}</em>
         </article>
+        <article v-if="totales.comisionesUsd || verComision" class="card metric">
+          <small>Comisiones (informativas, sin anuladas)</small>
+          <strong>{{ formatMoneda(totales.comisionesUsd, 'USD') }}</strong>
+          <em>De los cobros del filtro. No cambian el flujo (F-21).</em>
+        </article>
+      </div>
+
+      <div class="flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <small v-if="seleccion.length" class="text-color-secondary">
+          {{ motivoUnir ?? 'Listas para unir como cambio de moneda.' }}
+          <button type="button" class="link-button" @click="seleccion = []">Limpiar selección</button>
+        </small>
+        <span v-else />
+        <label class="flex align-items-center gap-2 text-sm">
+          <Checkbox :model-value="verComision" binary input-id="partidas-ver-comision" @update:model-value="alternarComision" />
+          Ver importe de venta y comisión
+        </label>
       </div>
 
       <div class="table-panel">
         <DataTable :value="items" :loading="loading" lazy paginator :rows="pageSize" :total-records="total" :first="first"
           :rows-per-page-options="TABLE_ROWS_OPTIONS" striped-rows sort-field="fecha" :sort-order="1" removable-sort
-          @page="onPage" @sort="onSort">
+          v-model:selection="seleccion" data-key="id" @page="onPage" @sort="onSort">
           <template #empty>
             <div class="text-center py-5">
               <p class="font-bold mb-2">{{ hayFiltros ? 'Ningún resultado' : 'Todavía no hay partidas' }}</p>
@@ -259,6 +328,7 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
               <AppButton v-if="!hayFiltros && auth.can('contabilidad', 'crear')" label="Nueva partida" icon="pi pi-plus" size="small" @click="nueva" />
             </div>
           </template>
+          <Column selection-mode="multiple" header-style="width: 2.5rem" :pt="{ headerCheckbox: { style: 'display:none' } }" />
           <Column field="fecha" header="Fecha" sortable>
             <template #body="{ data: p }">
               {{ formatFecha(p.fecha) }}
@@ -267,7 +337,9 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
           </Column>
           <Column field="rubro" header="Rubro" sortable>
             <template #body="{ data: p }">
-              <Tag :value="p.rubroEtiqueta" :severity="p.tipo === 'Ingreso' ? 'success' : 'warn'" />
+              <Tag v-if="p.rubro === 'CambioMoneda'" :value="p.rubroEtiqueta" severity="info" icon="pi pi-arrow-right-arrow-left" />
+              <Tag v-else :value="p.rubroEtiqueta" :severity="p.tipo === 'Ingreso' ? 'success' : 'warn'" />
+              <small v-if="p.rubro === 'CambioMoneda'" class="block text-color-secondary">pata que {{ p.tipo === 'Ingreso' ? 'entra' : 'sale' }}</small>
             </template>
           </Column>
           <Column field="concepto" header="Concepto" sortable body-class="cell-wrap">
@@ -280,7 +352,14 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
             <template #body="{ data: p }">
               <b>{{ p.tipo === 'Egreso' ? '−' : '' }}{{ formatMoneda(p.importe, p.moneda) }}</b>
               <small v-if="p.moneda === 'ARS' && p.importeUsd" class="block text-color-secondary">≈ {{ formatMoneda(p.importeUsd, 'USD') }}</small>
+              <small v-if="!verComision && p.comision != null" class="block text-color-secondary">{{ textoComision(p) }}</small>
             </template>
+          </Column>
+          <Column v-if="verComision" field="importeVenta" header="Importe de venta" sortable body-class="cell-num">
+            <template #body="{ data: p }">{{ p.importeVenta != null ? formatMoneda(p.importeVenta, 'USD') : '' }}</template>
+          </Column>
+          <Column v-if="verComision" field="comision" header="Comisión" sortable body-class="cell-num">
+            <template #body="{ data: p }">{{ p.comision != null ? formatMoneda(p.comision, 'USD') : '' }}</template>
           </Column>
           <Column field="estado" header="Estado" sortable>
             <template #body="{ data: p }">
@@ -311,6 +390,7 @@ useImmediateFilters([() => filters.value.rubro, () => filters.value.estado, () =
 
     <PartidaDialog v-model:visible="dialogVisible" :partida="editando" :hoy="hoy" @saved="guardada" />
     <ConciliarDialog v-model:visible="conciliarVisible" :partida="aConciliar" @saved="conciliada" />
+    <CambioMonedaDialog v-model:visible="cambioVisible" :hoy="hoy" @saved="cambioCreado" />
   </section>
 </template>
 

@@ -15,11 +15,11 @@ import { downloadBlob } from '@/shared/csv'
 import { isoDate } from '@/shared/dateFilters'
 import { confirmAction, notify } from '@/shared/uiFeedback'
 import { ETIQUETAS_RUBRO, formatFecha, formatMoneda, type Moneda } from '@/contabilidad/contabilidad'
-import { analizarPlanilla, deshacerImportacion, descargarAnalisisCsv, importarPlanilla } from '@/contabilidad/api'
+import { analizarPlanilla, deshacerImportacion, descargarAnalisisCsv, importarPlanilla, unirComoCambio } from '@/contabilidad/api'
 import {
   DESTINOS, ETIQUETAS_DESTINO, LISTAS, cambiosAlImportar, cantidad, contarLista, filtrarFilas, hojasConDiferencia,
-  mensajeConfirmacion, severidadDestino, validarArchivo, variacion,
-  type Destino, type EfectoMoneda, type Lista, type ReporteImportacion,
+  mensajeConfirmacion, parUnible, severidadDestino, validarArchivo, variacion,
+  type Destino, type EfectoMoneda, type Lista, type ParCambio, type ReporteImportacion,
 } from '@/contabilidad/importador'
 
 const puedeImportar = computed(() => auth.can('contabilidad', 'importar'))
@@ -36,6 +36,31 @@ const error = ref('')
 const filtro = ref<{ hoja: string | null; destino: Destino | null; lista: Lista | null; texto: string }>({ hoja: null, destino: null, lista: null, texto: '' })
 const filasFiltradas = computed(() => reporte.value ? filtrarFilas(reporte.value.filas, filtro.value) : [])
 const opcionesHoja = computed(() => (reporte.value?.hojas ?? []).filter(h => h.importable).map(h => ({ value: h.nombre, label: h.nombre })))
+// Pares de cambio: se unen a mano, uno por uno y con confirmación (nunca automático, F-22).
+const puedeUnir = computed(() => auth.can('contabilidad', 'editar'))
+const uniendo = ref<string | null>(null)
+const unidos = ref<Set<string>>(new Set())
+const clavePar = (p: ParCambio) => `${p.partidaFinanciamientoId}|${p.partidaSalidaId}`
+
+async function unirPar(p: ParCambio) {
+  if (!parUnible(p)) return
+  if (!await confirmAction({
+    title: 'Unir como cambio de moneda',
+    message: `Financiamiento fila ${p.filaFinanciamiento} (entran ${formatMoneda(p.ars, 'ARS')}) y Salidas bancarias fila ${p.filaSalidaBancaria} (salen ${formatMoneda(p.usd, 'USD')}) pasan a ser las dos patas de un cambio de moneda del ${formatFecha(p.fecha)}. Las partidas conservan su fecha, moneda e importe. ¿Unir?`,
+    confirmText: 'Unir',
+  })) return
+  uniendo.value = clavePar(p)
+  try {
+    const r = await unirComoCambio([p.partidaFinanciamientoId!, p.partidaSalidaId!])
+    unidos.value = new Set([...unidos.value, clavePar(p)])
+    notify(`Unidas como cambio de moneda (cotización ${formatMoneda(r.cotizacion, 'ARS')}).`, 'success')
+  } catch (e: any) {
+    notify(apiErrorMessage(e, 'No se pudieron unir.'))
+  } finally {
+    uniendo.value = null
+  }
+}
+
 const opcionesDestino = DESTINOS.map(d => ({ value: d, label: ETIQUETAS_DESTINO[d] }))
 const opcionesLista = computed(() => (Object.keys(LISTAS) as Lista[]).map(l => ({
   value: l, label: `${LISTAS[l]} (${reporte.value ? contarLista(reporte.value.filas, l) : 0})`,
@@ -295,7 +320,10 @@ const efecto = computed(() => {
       </Panel>
 
       <Panel v-if="reporte.paresCambio.length" :header="`Posibles cambios de moneda (${reporte.paresCambio.length})`" toggleable collapsed class="mb-3">
-        <p class="text-color-secondary mt-0">Pesos que entran por Financiamiento y dólares que salen por Salidas bancarias el mismo día. Solo es una sugerencia: no se fusiona nada.</p>
+        <p class="text-color-secondary mt-0">
+          Pesos que entran por Financiamiento y dólares que salen por Salidas bancarias el mismo día. Es una sugerencia: no se une nada solo.
+          Si las dos partidas ya están importadas, podés unirlas como un cambio de moneda (F-22).
+        </p>
         <DataTable :value="reporte.paresCambio" size="small" striped-rows>
           <Column header="Fecha"><template #body="{ data }">{{ formatFecha(data.fecha) }}</template></Column>
           <Column field="filaFinanciamiento" header="Fila Financiamiento" />
@@ -303,16 +331,33 @@ const efecto = computed(() => {
           <Column header="ARS"><template #body="{ data }">{{ formatMoneda(data.ars, 'ARS') }}</template></Column>
           <Column header="USD"><template #body="{ data }">{{ formatMoneda(data.usd, 'USD') }}</template></Column>
           <Column field="cotizacion" header="TC" />
+          <Column header="">
+            <template #body="{ data }">
+              <Tag v-if="unidos.has(clavePar(data))" value="Unidas" severity="success" />
+              <AppButton v-else-if="puedeUnir" label="Unir como cambio" size="small" text :disabled="!parUnible(data) || !!uniendo"
+                :loading="uniendo === clavePar(data)" :title="parUnible(data) ? '' : 'Importá la planilla primero: las dos partidas tienen que existir.'" @click="unirPar(data)" />
+            </template>
+          </Column>
         </DataTable>
       </Panel>
 
       <Panel v-if="reporte.comisiones.length" :header="`Comisiones (${reporte.comisiones.length})`" toggleable collapsed class="mb-3">
-        <p class="text-color-secondary mt-0">Importe de venta − importe pagado. Se informan y no se guardan.</p>
+        <p class="text-color-secondary mt-0">
+          Importe de venta − importe pagado al proveedor, en dólares, como la planilla. Se guardan en la partida del cobro como dato informativo:
+          no cambian el flujo (F-21).
+        </p>
         <DataTable :value="reporte.comisiones" size="small" striped-rows>
           <Column field="hoja" header="Hoja" />
           <Column field="fila" header="Fila" />
           <Column field="concepto" header="Concepto" />
+          <Column header="Importe de venta"><template #body="{ data }">{{ data.importeVenta != null ? formatMoneda(data.importeVenta, 'USD') : '—' }}</template></Column>
           <Column header="Comisión"><template #body="{ data }">{{ formatMoneda(data.importe, 'USD') }}</template></Column>
+          <Column header="">
+            <template #body="{ data }">
+              <Tag :value="data.guardada ? 'Guardada' : 'Sin partida'" :severity="data.guardada ? 'success' : 'secondary'"
+                :title="data.guardada ? 'Está en la partida del cobro' : 'La fila no tiene partida (o todavía no se importó): la comisión no queda guardada.'" />
+            </template>
+          </Column>
         </DataTable>
       </Panel>
     </template>

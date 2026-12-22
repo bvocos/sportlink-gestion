@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   cambiosAlImportar, contarLista, filtrarFilas, hojasConDiferencia, importadorVisible, mensajeConfirmacion, severidadDestino,
-  validarArchivo, variacion, type FilaReporte, type HojaReporte, type ReporteImportacion,
+  parUnible, validarArchivo, variacion, type FilaReporte, type HojaReporte, type ReporteImportacion,
 } from './importador'
 
 function fila(parcial: Partial<FilaReporte>): FilaReporte {
@@ -108,5 +108,14 @@ describe('importe de entrada informativo', () => {
     const conDiferencia = fila({ fila: 9, hoja: 'Ventas confirmadas', importe: 11_512, importeEntrada: 27_104, observacion: 'venta USD 27.104, cobrado USD 11.512' })
     expect(filtrarFilas([...filas, conDiferencia], { texto: 'cobrado usd 11.512' }).map(f => f.fila)).toEqual([9])
     expect(filtrarFilas(filas, { texto: 'cobrado' })).toHaveLength(0)
+  })
+})
+
+describe('pares de cambio (Fase 3a)', () => {
+  it('se pueden unir solo si las dos partidas ya existen', () => {
+    const par = { fecha: '2026-12-10', filaFinanciamiento: 4, filaSalidaBancaria: 7, ars: 22_050_000, usd: 14_000, cotizacion: 1_575 }
+    expect(parUnible(par)).toBe(false)
+    expect(parUnible({ ...par, partidaFinanciamientoId: 'a', partidaSalidaId: null })).toBe(false)
+    expect(parUnible({ ...par, partidaFinanciamientoId: 'a', partidaSalidaId: 'b' })).toBe(true)
   })
 })

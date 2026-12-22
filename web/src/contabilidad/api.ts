@@ -1,5 +1,5 @@
 import { http } from '@/shared/api/httpClient'
-import type { ColumnaMeta, EnlaceContable, FormulaContable, Rubro } from './contabilidad'
+import type { ColumnaMeta, EnlaceContable, FormulaContable, Moneda, Rubro } from './contabilidad'
 import type { ReporteImportacion } from './importador'
 
 export interface CatalogoContable {
@@ -7,7 +7,7 @@ export interface CatalogoContable {
   enlaces: EnlaceContable[]
   columnas: ColumnaMeta[]
   indicadores: { clave: string; etiqueta: string; formulaId: string }[]
-  rubros: { clave: Rubro; etiqueta: string; tipo: 'Ingreso' | 'Egreso' }[]
+  rubros: { clave: Rubro; etiqueta: string; tipo: 'Ingreso' | 'Egreso' | 'Mixto'; cargable: boolean; admiteComision: boolean }[]
 }
 
 let catalogo: Promise<CatalogoContable> | null = null
@@ -19,6 +19,30 @@ export function cargarCatalogo() {
     throw e
   })
   return catalogo
+}
+
+// ── Cambio de moneda (Fase 3a, F-22) ─────────────────────────────────────────
+
+export interface CambioMonedaBody {
+  fecha: string
+  concepto?: string | null
+  nota?: string | null
+  monedaSale: Moneda
+  importeSale: number
+  monedaEntra: Moneda
+  importeEntra: number
+}
+
+/** Crea las dos patas (sale y entra) en una sola operación. */
+export async function crearCambioMoneda(body: CambioMonedaBody) {
+  const { data } = await http.post<{ grupoCambioId: string; cotizacion: number; sale: any; entra: any }>('/contabilidad/partidas/cambio-moneda', body)
+  return data
+}
+
+/** Une dos partidas pendientes (monedas distintas, sentidos opuestos) como las patas de un cambio. */
+export async function unirComoCambio(partidaIds: [string, string]) {
+  const { data } = await http.post<{ grupoCambioId: string; cotizacion: number; partidas: any[] }>('/contabilidad/partidas/unir-cambio', { partidaIds })
+  return data
 }
 
 // ── Importador de la planilla (Fase 2) ──────────────────────────────────────

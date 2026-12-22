@@ -11,14 +11,14 @@ import AppButton from '@/shared/components/AppButton.vue'
 import AppDatePicker from '@/shared/components/AppDatePicker.vue'
 import { http, apiErrorMessage } from '@/shared/api/httpClient'
 import {
-  ETIQUETAS_RUBRO, RUBROS, equivalenteUsd, formatMoneda, tipoDeRubro, validarPartida,
+  ETIQUETAS_RUBRO, RUBROS_CARGABLES, admiteComision, equivalenteUsd, formatMoneda, tipoDeRubro, validarPartida,
   type Moneda, type PartidaForm, type Rubro,
 } from './contabilidad'
 
 const props = defineProps<{ visible: boolean; partida?: any | null; hoy: string }>()
 const emit = defineEmits<{ 'update:visible': [value: boolean]; saved: [partida: any] }>()
 
-const blank = (): PartidaForm => ({ rubro: null, fecha: props.hoy, concepto: '', moneda: 'ARS', importe: null, cotizacion: null, detalle: '', nota: '' })
+const blank = (): PartidaForm => ({ rubro: null, fecha: props.hoy, concepto: '', moneda: 'ARS', importe: null, cotizacion: null, detalle: '', nota: '', importeVenta: null, comision: null })
 const form = ref<PartidaForm>(blank())
 const errors = ref<Record<string, string>>({})
 const error = ref('')
@@ -29,7 +29,12 @@ const blueError = ref(false)
 
 const editando = computed(() => !!props.partida?.id)
 const conciliada = computed(() => !!props.partida?.movimientoCajaId)
-const rubros = RUBROS.map(r => ({ value: r, label: `${ETIQUETAS_RUBRO[r]} (${tipoDeRubro(r) === 'Ingreso' ? 'ingreso' : 'egreso'})` }))
+// Una pata de cambio de moneda (F-22) queda en su rubro, con su moneda e importe: se editan fecha y textos.
+const esPata = computed(() => props.partida?.rubro === 'CambioMoneda')
+const rubros = computed(() => esPata.value
+  ? [{ value: 'CambioMoneda', label: `${ETIQUETAS_RUBRO.CambioMoneda} (pata que ${props.partida?.tipo === 'Ingreso' ? 'entra' : 'sale'})` }]
+  : RUBROS_CARGABLES.map(r => ({ value: r, label: `${ETIQUETAS_RUBRO[r]} (${tipoDeRubro(r) === 'Ingreso' ? 'ingreso' : 'egreso'})` })))
+const conComision = computed(() => admiteComision(form.value.rubro))
 const monedas = [{ label: 'Pesos', value: 'ARS' }, { label: 'Dólares', value: 'USD' }]
 const usd = computed(() => equivalenteUsd(form.value.importe, form.value.moneda, form.value.cotizacion))
 
@@ -37,14 +42,17 @@ watch(() => props.visible, visible => {
   if (!visible) return
   const p = props.partida
   form.value = p
-    ? { rubro: p.rubro, fecha: p.fecha, concepto: p.concepto, moneda: p.moneda, importe: p.importe, cotizacion: p.cotizacion ?? null, detalle: p.detalle ?? '', nota: p.nota ?? '' }
+    ? { rubro: p.rubro, fecha: p.fecha, concepto: p.concepto, moneda: p.moneda, importe: p.importe, cotizacion: p.cotizacion ?? null, detalle: p.detalle ?? '', nota: p.nota ?? '',
+        importeVenta: p.importeVenta ?? null, comision: p.comision ?? null }
     : blank()
   errors.value = {}
   error.value = ''
   cargarBlue()
 }, { immediate: true })
 
-watch(() => form.value.moneda, moneda => { if (moneda === 'USD') form.value.cotizacion = null })
+watch(() => form.value.moneda, moneda => { if (moneda === 'USD' && !esPata.value) form.value.cotizacion = null })
+// La comisión solo vale en cobros: si cambia el rubro, no se manda una que quedó escrita.
+watch(conComision, si => { if (!si) { form.value.importeVenta = null; form.value.comision = null } })
 
 async function cargarBlue() {
   if (blue.value != null) return
@@ -98,10 +106,13 @@ async function guardar() {
       <Message v-if="conciliada" severity="info" class="mb-3" :closable="false">
         Está conciliada con un movimiento de Caja: no se pueden cambiar el importe ni la moneda, y el rubro tiene que seguir siendo del mismo tipo.
       </Message>
+      <Message v-if="esPata" severity="info" class="mb-3" :closable="false">
+        Es una pata de un cambio de moneda: el rubro, la moneda y el importe no se cambian acá. Se editan la fecha, el concepto, el detalle y la nota de esta pata.
+      </Message>
       <div class="grid formgrid p-fluid">
         <div class="field col-12 md:col-7">
           <label for="partida-rubro">Rubro</label>
-          <Select id="partida-rubro" v-model="form.rubro" :options="rubros" option-label="label" option-value="value" placeholder="Elegí un rubro" :invalid="!!errors.rubro" />
+          <Select id="partida-rubro" v-model="form.rubro" :options="rubros" option-label="label" option-value="value" placeholder="Elegí un rubro" :disabled="esPata" :invalid="!!errors.rubro" />
           <small v-if="errors.rubro" class="p-error">{{ errors.rubro }}</small>
         </div>
         <div class="field col-12 md:col-5">
@@ -117,15 +128,15 @@ async function guardar() {
         </div>
         <div class="field col-12 md:col-4">
           <label>Moneda</label>
-          <SelectButton v-model="form.moneda" :options="monedas" option-label="label" option-value="value" :allow-empty="false" :disabled="conciliada" />
+          <SelectButton v-model="form.moneda" :options="monedas" option-label="label" option-value="value" :allow-empty="false" :disabled="conciliada || esPata" />
         </div>
         <div class="field col-12 md:col-4">
           <label for="partida-importe">Importe</label>
           <InputNumber v-model="form.importe" input-id="partida-importe" :min="0" :min-fraction-digits="2" :max-fraction-digits="2" locale="es-AR"
-            :prefix="form.moneda === 'USD' ? 'US$ ' : '$ '" :disabled="conciliada" :invalid="!!errors.importe" />
+            :prefix="form.moneda === 'USD' ? 'US$ ' : '$ '" :disabled="conciliada || esPata" :invalid="!!errors.importe" />
           <small v-if="errors.importe" class="p-error">{{ errors.importe }}</small>
         </div>
-        <div v-if="form.moneda === 'ARS'" class="field col-12 md:col-4">
+        <div v-if="form.moneda === 'ARS' && !esPata" class="field col-12 md:col-4">
           <label for="partida-cotizacion">Cotización (opcional)</label>
           <InputNumber v-model="form.cotizacion" input-id="partida-cotizacion" :min="0" :min-fraction-digits="2" :max-fraction-digits="2" locale="es-AR" prefix="$ " :invalid="!!errors.cotizacion" />
           <small v-if="errors.cotizacion" class="p-error">{{ errors.cotizacion }}</small>
@@ -135,6 +146,21 @@ async function guardar() {
           </small>
           <small v-else-if="blueError" class="text-color-secondary">No se pudo traer la cotización del blue.</small>
         </div>
+        <template v-if="conComision">
+          <div class="field col-12 md:col-6">
+            <label for="partida-importe-venta">Importe de venta en USD (opcional)</label>
+            <InputNumber v-model="form.importeVenta" input-id="partida-importe-venta" :min="0" :min-fraction-digits="2" :max-fraction-digits="2" locale="es-AR"
+              prefix="US$ " :invalid="!!errors.importeVenta" />
+            <small v-if="errors.importeVenta" class="p-error">{{ errors.importeVenta }}</small>
+          </div>
+          <div class="field col-12 md:col-6">
+            <label for="partida-comision">Comisión en USD (opcional)</label>
+            <InputNumber v-model="form.comision" input-id="partida-comision" :min="0" :min-fraction-digits="2" :max-fraction-digits="2" locale="es-AR"
+              prefix="US$ " :invalid="!!errors.comision" />
+            <small v-if="errors.comision" class="p-error">{{ errors.comision }}</small>
+            <small v-else class="text-color-secondary">Informativa, como en la planilla: venta − pagado al proveedor. No cambia el flujo (F-21).</small>
+          </div>
+        </template>
         <div class="field col-12">
           <small class="text-color-secondary">
             Equivalente en dólares (informativo, no se usa en el flujo):

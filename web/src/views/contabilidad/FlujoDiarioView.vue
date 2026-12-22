@@ -186,7 +186,7 @@ watch(() => filters.value.incluirVencidosEnHoy, () => load())
           <article class="card metric">
             <small>Saldo inicial <FormulaInfo :formula="formulaIndicador('saldoInicial')" /></small>
             <strong>{{ formatMoneda(res(m).saldoInicial, m) }}</strong>
-            <em>al {{ formatFecha(data.desde) }}, según Caja</em>
+            <em>al {{ formatFecha(data.desde) }}, {{ data.desde > data.hoy ? 'Caja de hoy + previsto hasta esa fecha' : 'según Caja' }}</em>
           </article>
           <article class="card metric">
             <small>Saldo de hoy <FormulaInfo :formula="formulaIndicador('saldoHoy')" /></small>
@@ -334,6 +334,8 @@ watch(() => filters.value.incluirVencidosEnHoy, () => load())
             <template #body="{ data: c }">
               {{ c.concepto }}
               <small v-if="c.caja" class="block text-color-secondary">{{ c.caja }}{{ c.tipoMovimiento ? ` · ${c.tipoMovimiento}` : '' }}</small>
+              <small v-if="c.observacion" class="block text-color-secondary">{{ c.observacion }}</small>
+              <small v-if="c.grupoCambioId" class="block text-color-secondary">Pata de un cambio de moneda: la otra pata está en la otra moneda.</small>
             </template>
           </Column>
           <Column header="Situación">

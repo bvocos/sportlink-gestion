@@ -11,8 +11,17 @@ export type Sentido = 'Ingreso' | 'Egreso' | 'Mixto'
 export const RUBROS = [
   'Financiamiento', 'CobroVenta', 'VentaProyectada',
   'GastoImportacion', 'SalidaBancaria', 'GastoOperativo', 'Impuesto', 'OtroEgreso',
+  'CambioMoneda',
 ] as const
 export type Rubro = (typeof RUBROS)[number]
+
+/** Rubros que se cargan como una partida suelta. Un cambio de moneda se carga con su diálogo (dos patas) o uniendo dos partidas. */
+export const RUBROS_CARGABLES = RUBROS.filter(r => r !== 'CambioMoneda')
+
+/** Rubros que admiten importe de venta y comisión (F-21). */
+export function admiteComision(rubro: Rubro | null | undefined) {
+  return rubro === 'CobroVenta' || rubro === 'VentaProyectada'
+}
 
 export const ETIQUETAS_RUBRO: Record<Rubro, string> = {
   Financiamiento: 'Financiamiento',
@@ -23,6 +32,7 @@ export const ETIQUETAS_RUBRO: Record<Rubro, string> = {
   GastoOperativo: 'Gastos operativos',
   Impuesto: 'Impuestos',
   OtroEgreso: 'Otros egresos',
+  CambioMoneda: 'Cambio de moneda',
 }
 
 export const ESTADOS_PARTIDA = ['Pendiente', 'Vencida', 'Realizada', 'Anulada'] as const
@@ -199,8 +209,9 @@ function normalizar(texto: string) {
   return texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
 }
 
+/** Tipo fijo del rubro. Cambio de moneda no tiene: cada pata guarda el suyo (sale = egreso, entra = ingreso). */
 export function tipoDeRubro(rubro: Rubro | null | undefined): 'Ingreso' | 'Egreso' | null {
-  if (!rubro) return null
+  if (!rubro || rubro === 'CambioMoneda') return null
   return rubro === 'Financiamiento' || rubro === 'CobroVenta' || rubro === 'VentaProyectada' ? 'Ingreso' : 'Egreso'
 }
 
@@ -220,6 +231,9 @@ export interface PartidaForm {
   cotizacion: number | null
   detalle: string
   nota: string
+  /** Solo cobros de ventas y ventas proyectadas, en USD, informativos (F-21). */
+  importeVenta?: number | null
+  comision?: number | null
 }
 
 /** Validación del diálogo de partida (el backend valida igual). */
@@ -233,6 +247,68 @@ export function validarPartida(form: PartidaForm): Record<string, string> {
   if (form.cotizacion != null && !(form.cotizacion > 0)) e.cotizacion = 'La cotización debe ser mayor que cero.'
   if (form.detalle.length > 500) e.detalle = 'El detalle no puede superar 500 caracteres.'
   if (form.nota.length > 1000) e.nota = 'La nota no puede superar 1000 caracteres.'
+  Object.assign(e, validarComision(form.rubro, form.importeVenta ?? null, form.comision ?? null))
+  return e
+}
+
+/** Las mismas reglas que PartidaRules.ValidarComision. */
+export function validarComision(rubro: Rubro | null, importeVenta: number | null, comision: number | null): Record<string, string> {
+  const e: Record<string, string> = {}
+  if (importeVenta == null && comision == null) return e
+  if (rubro && !admiteComision(rubro)) {
+    e[importeVenta != null ? 'importeVenta' : 'comision'] = 'El importe de venta y la comisión solo se cargan en cobros de ventas y ventas proyectadas.'
+    return e
+  }
+  if (importeVenta != null && importeVenta < 0) e.importeVenta = 'El importe de venta no puede ser negativo.'
+  if (comision != null && comision < 0) e.comision = 'La comisión no puede ser negativa.'
+  if (comision != null && importeVenta == null) e.importeVenta = 'Para cargar una comisión indicá el importe de venta.'
+  else if (comision != null && importeVenta != null && comision > importeVenta) e.comision = 'La comisión no puede superar el importe de venta.'
+  return e
+}
+
+/** "venta US$ 6.100,00 · cobrado US$ 850,00 · comisión US$ 850,00" para listas y detalle. */
+export function textoComision(p: { importeVenta?: number | null; comision?: number | null; importe?: number | null; moneda?: Moneda }) {
+  if (p.importeVenta == null && p.comision == null) return ''
+  const partes = [`venta ${formatMoneda(p.importeVenta, 'USD')}`]
+  if (p.importe != null && p.moneda) partes.push(`cobrado ${formatMoneda(p.importe, p.moneda)}`)
+  if (p.comision != null) partes.push(`comisión ${formatMoneda(p.comision, 'USD')}`)
+  return partes.join(' · ')
+}
+
+// ── Cambio de moneda (F-22) ─────────────────────────────────────────────────
+
+export interface CambioForm {
+  fecha: string
+  concepto: string
+  nota: string
+  monedaSale: Moneda
+  importeSale: number | null
+  importeEntra: number | null
+}
+
+export const monedaOpuesta = (m: Moneda): Moneda => (m === 'USD' ? 'ARS' : 'USD')
+
+/** Cotización implícita (pesos por dólar, 4 decimales), como CambioMonedaRules.Cotizacion. */
+export function cotizacionCambio(monedaSale: Moneda, importeSale: number | null, importeEntra: number | null) {
+  if (!importeSale || !importeEntra || importeSale <= 0 || importeEntra <= 0) return null
+  const [ars, usd] = monedaSale === 'ARS' ? [importeSale, importeEntra] : [importeEntra, importeSale]
+  return Math.round((ars / usd) * 10_000) / 10_000
+}
+
+const MAX_IMPORTE = 999_999_999_999
+const conDosDecimales = (n: number) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6
+
+/** Validación del diálogo "Cambio de moneda" (el backend valida igual, con las reglas de Transferir en Caja). */
+export function validarCambio(form: CambioForm): Record<string, string> {
+  const e: Record<string, string> = {}
+  if (!form.fecha) e.fecha = 'Ingresá la fecha del cambio.'
+  if (form.concepto.trim().length > 200) e.concepto = 'El concepto no puede superar 200 caracteres.'
+  if (form.nota.length > 1000) e.nota = 'La nota no puede superar 1000 caracteres.'
+  for (const [campo, valor, texto] of [['importeSale', form.importeSale, 'que sale'], ['importeEntra', form.importeEntra, 'que entra']] as const) {
+    if (!(valor && valor > 0)) e[campo] = `El importe ${texto} debe ser mayor que cero.`
+    else if (valor > MAX_IMPORTE) e[campo] = 'El importe es demasiado grande.'
+    else if (!conDosDecimales(valor)) e[campo] = 'Usá hasta dos decimales.'
+  }
   return e
 }
 
@@ -254,4 +330,18 @@ export function severidadPartida(estado: string): 'info' | 'danger' | 'success' 
 
 export function etiquetaOrigen(origen: string) {
   return origen === 'MovimientoCaja' ? 'Movimiento de Caja' : origen === 'Cuota' ? 'Cuota' : 'Partida'
+}
+
+type PartidaUnible = { id: string; rubro: string; tipo: string; moneda: string; estado: string; movimientoCajaId?: string | null; grupoCambioId?: string | null }
+
+/** Por qué dos partidas no se pueden unir como cambio de moneda (null: se pueden). Las mismas reglas que CambioMonedaRules.ValidarUnion. */
+export function motivoNoUnir(seleccion: PartidaUnible[]): string | null {
+  if (seleccion.length !== 2) return 'Elegí exactamente dos partidas.'
+  const [a, b] = seleccion as [PartidaUnible, PartidaUnible]
+  if (a.id === b.id) return 'Elegí dos partidas distintas.'
+  if ([a, b].some(p => p.estado !== 'Pendiente' || p.movimientoCajaId)) return 'Las dos partidas tienen que estar pendientes (sin conciliar ni anular).'
+  if ([a, b].some(p => p.rubro === 'CambioMoneda' || p.grupoCambioId)) return 'Alguna ya es parte de un cambio de moneda.'
+  if (a.moneda === b.moneda) return 'Un cambio necesita una partida en pesos y otra en dólares.'
+  if (a.tipo === b.tipo) return 'Una tiene que ser ingreso y la otra egreso.'
+  return null
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   agruparColumnas, claseFila, columnasConDatos, equivalenteUsd, estadoVisible, etiquetaEstado, filtrarEnlaces, filtrarFormulas,
   formatCelda, formatDia, formatFecha, formatMoneda, formulaDeColumna, rangoPorDefecto, severidadEstado, tipoDeRubro, validarPartida,
+  ETIQUETAS_RUBRO, RUBROS_CARGABLES, admiteComision, cotizacionCambio, monedaOpuesta, motivoNoUnir, textoComision, validarCambio, validarComision,
   type ColumnaMeta, type FilaFlujo, type FormulaContable, type MonedaDia,
 } from './contabilidad'
 import { usaContabilidadActiva } from '@/sucursalConfig'
@@ -114,5 +115,69 @@ describe('flag de la sucursal', () => {
     expect(usaContabilidadActiva({}, { usaContabilidad: true })).toBe(false)
     expect(usaContabilidadActiva(null, { usaContabilidad: true })).toBe(true)
     expect(usaContabilidadActiva(null, null)).toBe(false)
+  })
+})
+
+describe('Fase 3a: comisión de cobro (F-21)', () => {
+  it('solo en cobros y ventas proyectadas, no negativa, con venta y sin superarla', () => {
+    expect(admiteComision('CobroVenta')).toBe(true)
+    expect(admiteComision('VentaProyectada')).toBe(true)
+    expect(admiteComision('GastoOperativo')).toBe(false)
+    expect(validarComision('CobroVenta', 6_100, 850)).toEqual({})
+    expect(validarComision('CobroVenta', null, null)).toEqual({})
+    expect(validarComision('GastoOperativo', 100, 10)).toHaveProperty('importeVenta')
+    expect(validarComision('GastoOperativo', null, 10)).toHaveProperty('comision')
+    expect(validarComision('CobroVenta', 100, -1)).toHaveProperty('comision')
+    expect(validarComision('CobroVenta', -1, null)).toHaveProperty('importeVenta')
+    expect(validarComision('CobroVenta', null, 5)).toHaveProperty('importeVenta')
+    expect(validarComision('CobroVenta', 100, 101)).toHaveProperty('comision')
+  })
+
+  it('el formulario de partida incluye la validación de la comisión', () => {
+    const base = { rubro: 'Impuesto' as const, fecha: '2026-12-15', concepto: 'IIBB', moneda: 'USD' as const, importe: 10, cotizacion: null, detalle: '', nota: '' }
+    expect(validarPartida({ ...base, importeVenta: 100, comision: 10 })).toHaveProperty('importeVenta')
+    expect(validarPartida({ ...base, rubro: 'CobroVenta', importeVenta: 6_100, comision: 850 })).toEqual({})
+  })
+
+  it('texto para la lista: venta, cobrado y comisión', () => {
+    expect(textoComision({ importeVenta: 6_100, comision: 850, importe: 850, moneda: 'USD' })).toBe('venta US$ 6.100,00 · cobrado US$ 850,00 · comisión US$ 850,00')
+    expect(textoComision({ importe: 850, moneda: 'USD' })).toBe('')
+  })
+})
+
+describe('Fase 3a: cambio de moneda (F-22)', () => {
+  it('es un rubro con etiqueta, sin tipo fijo, que no se carga como partida suelta', () => {
+    expect(ETIQUETAS_RUBRO.CambioMoneda).toBe('Cambio de moneda')
+    expect(tipoDeRubro('CambioMoneda')).toBeNull()
+    expect(RUBROS_CARGABLES).not.toContain('CambioMoneda')
+    expect(RUBROS_CARGABLES).toHaveLength(8)
+  })
+
+  it('cotización implícita en pesos por dólar, sea cual sea la moneda que sale', () => {
+    expect(cotizacionCambio('USD', 14_000, 22_050_000)).toBe(1_575)
+    expect(cotizacionCambio('ARS', 500_000, 333.33)).toBe(1_500.015)
+    expect(cotizacionCambio('USD', null, 100)).toBeNull()
+    expect(cotizacionCambio('USD', 100, 0)).toBeNull()
+    expect(monedaOpuesta('USD')).toBe('ARS')
+    expect(monedaOpuesta('ARS')).toBe('USD')
+  })
+
+  it('valida fecha, importes positivos con dos decimales y largos', () => {
+    const ok = { fecha: '2026-12-30', concepto: '', nota: '', monedaSale: 'USD' as const, importeSale: 14_000, importeEntra: 22_050_000 }
+    expect(validarCambio(ok)).toEqual({})
+    const mal = validarCambio({ ...ok, fecha: '', importeSale: 0, importeEntra: 1.234, concepto: 'x'.repeat(201) })
+    expect(Object.keys(mal).sort()).toEqual(['concepto', 'fecha', 'importeEntra', 'importeSale'])
+  })
+
+  it('unir: dos pendientes, monedas distintas y sentidos opuestos', () => {
+    const p = (id: string, moneda: string, tipo: string, extra: object = {}) => ({ id, rubro: 'Financiamiento', tipo, moneda, estado: 'Pendiente', ...extra })
+    expect(motivoNoUnir([p('a', 'ARS', 'Ingreso'), p('b', 'USD', 'Egreso')])).toBeNull()
+    expect(motivoNoUnir([p('a', 'ARS', 'Ingreso')])).toMatch(/exactamente dos/)
+    expect(motivoNoUnir([p('a', 'ARS', 'Ingreso'), p('a', 'USD', 'Egreso')])).toMatch(/distintas/)
+    expect(motivoNoUnir([p('a', 'ARS', 'Ingreso'), p('b', 'ARS', 'Egreso')])).toMatch(/pesos y otra en dólares/)
+    expect(motivoNoUnir([p('a', 'ARS', 'Ingreso'), p('b', 'USD', 'Ingreso')])).toMatch(/ingreso y la otra egreso/)
+    expect(motivoNoUnir([p('a', 'ARS', 'Ingreso', { estado: 'Realizada' }), p('b', 'USD', 'Egreso')])).toMatch(/pendientes/)
+    expect(motivoNoUnir([p('a', 'ARS', 'Ingreso', { movimientoCajaId: 'm' }), p('b', 'USD', 'Egreso')])).toMatch(/pendientes/)
+    expect(motivoNoUnir([p('a', 'ARS', 'Ingreso', { rubro: 'CambioMoneda' }), p('b', 'USD', 'Egreso')])).toMatch(/ya es parte/)
   })
 })
