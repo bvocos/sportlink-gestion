@@ -36,7 +36,9 @@ public enum DestinoFila
     /// <summary>Venta proyectada cerrada, anulada o cobrada: no se importa.</summary>
     NoSeImporta,
     /// <summary>La fila tiene un error de la planilla (sin fecha, sin moneda, estado raro…): no se importa.</summary>
-    Omitida
+    Omitida,
+    /// <summary>Hecho sin movimiento de Caja guardado como registro fuera de Caja (F-19): realizada, fuera del flujo. Solo con la opción.</summary>
+    FueraDeCaja
 }
 
 public sealed record FilaReporte(string Hoja, int Fila, string Clave, DestinoFila Destino, RubroPartida Rubro, MonedaCaja? Moneda, decimal? Importe,
@@ -57,10 +59,13 @@ public sealed record EfectoMoneda(decimal? SaldoHoy, decimal? SaldoMinimo, DateO
     int VencidosCantidad, decimal VencidosIngresos, decimal VencidosEgresos);
 public sealed record EfectoFlujo(DateOnly Desde, DateOnly Hasta, DateOnly Hoy, EfectoMoneda ArsAntes, EfectoMoneda ArsDespues, EfectoMoneda UsdAntes, EfectoMoneda UsdDespues);
 public sealed record PartidaHuerfana(Guid PartidaId, string Clave);
+/// <summary>Registros fuera de Caja que deja la corrida (filas con destino FueraDeCaja), por hoja, rubro y moneda.</summary>
+public sealed record TotalFueraDeCaja(string Hoja, RubroPartida Rubro, MonedaCaja Moneda, int Cantidad, decimal Total);
 public sealed record ReporteImportacion(string Archivo, DateTimeOffset Fecha, bool Aplicado, IReadOnlyList<HojaReporte> Hojas,
     IReadOnlyList<FilaReporte> Filas, IReadOnlyList<DefectoPlanilla> Defectos, IReadOnlyList<ParCambio> ParesCambio,
     IReadOnlyList<ComisionReporte> Comisiones, IReadOnlyList<PartidaHuerfana> YaNoEstanEnLaPlanilla, EfectoFlujo Efecto,
-    IReadOnlyDictionary<string, int> Resumen, IReadOnlyList<Guid> Creadas, IReadOnlyList<Guid> Actualizadas);
+    IReadOnlyDictionary<string, int> Resumen, IReadOnlyList<Guid> Creadas, IReadOnlyList<Guid> Actualizadas,
+    bool GuardarFueraDeCaja = false, IReadOnlyList<TotalFueraDeCaja>? FueraDeCaja = null);
 public sealed record ResultadoDeshacer(int Eliminadas, int Desconciliadas);
 
 /// <summary>
@@ -127,7 +132,7 @@ public static class ImportadorPlanillaService
     // ── Analizar / importar ───────────────────────────────────────────────────
 
     public static async Task<ReporteImportacion> Ejecutar(AppDbContext db, ClaimsPrincipal user, LecturaPlanilla lectura, string archivo,
-        bool aplicar, DateOnly hoy, CancellationToken ct)
+        bool aplicar, DateOnly hoy, CancellationToken ct, bool guardarFueraDeCaja = false)
     {
         var sucursalId = user.SucursalId() ?? throw new InvalidOperationException("Sin sucursal activa.");
         var defectosBase = new List<DefectoPlanilla>(lectura.Defectos);
@@ -148,14 +153,14 @@ public static class ImportadorPlanillaService
             var ctx = await CargarContexto(db, user, sucursalId, interpretadas, ct);
             var antes = await Efecto(db, user, sucursalId, desde, hasta, hoy, ct);
 
-            var (filas, creadas, actualizadas, usadas) = Planificar(db, sucursalId, interpretadas, ctx, defectos);
+            var (filas, creadas, actualizadas, usadas) = Planificar(db, sucursalId, interpretadas, ctx, defectos, guardarFueraDeCaja);
             await db.SaveChangesAsync(ct);
             var despues = await Efecto(db, user, sucursalId, desde, hasta, hoy, ct);
 
             var huerfanas = ctx.Existentes.Where(p => !usadas.Contains(p.Id)).Select(p => new PartidaHuerfana(p.Id, p.ExternalKey!)).ToList();
             var reporte = ArmarReporte(archivo, aplicar, lectura, interpretadas, filas, defectos, huerfanas,
                 new EfectoFlujo(desde, hasta, hoy, antes.Ars, despues.Ars, antes.Usd, despues.Usd),
-                aplicar ? creadas.Select(p => p.Id).ToList() : [], aplicar ? actualizadas.Select(p => p.Id).ToList() : []);
+                aplicar ? creadas.Select(p => p.Id).ToList() : [], aplicar ? actualizadas.Select(p => p.Id).ToList() : [], guardarFueraDeCaja);
 
             if (!aplicar) { await tx.RollbackAsync(ct); db.ChangeTracker.Clear(); return reporte; }
 
@@ -168,7 +173,7 @@ public static class ImportadorPlanillaService
                 if (escritas.Contains(p.Id)) huellas[p.ExternalKey!] = Huella(p);
                 else if (ctx.Huellas.TryGetValue(p.ExternalKey!, out var h)) huellas[p.ExternalKey!] = h;
             }
-            Auditar(db, user, sucursalId, AccionImportar, archivo, new { archivo, resumen = reporte.Resumen, huellas });
+            Auditar(db, user, sucursalId, AccionImportar, archivo, new { archivo, resumen = reporte.Resumen, guardarFueraDeCaja, huellas });
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
             return reporte;
@@ -295,7 +300,7 @@ public static class ImportadorPlanillaService
         moneda is null ? $"{PrefijoClave}{hoja}:{fila}" : $"{PrefijoClave}{hoja}:{fila}:{moneda}";
 
     private static (List<FilaReporte> Filas, List<Partida> Creadas, List<Partida> Actualizadas, HashSet<Guid> Usadas) Planificar(
-        AppDbContext db, Guid sucursalId, List<FilaInterpretada> filas, Contexto ctx, List<DefectoPlanilla> defectos)
+        AppDbContext db, Guid sucursalId, List<FilaInterpretada> filas, Contexto ctx, List<DefectoPlanilla> defectos, bool guardarFueraDeCaja)
     {
         var porClave = ctx.Existentes.ToDictionary(p => p.ExternalKey!, StringComparer.OrdinalIgnoreCase);
         var reporte = new List<FilaReporte>();
@@ -376,6 +381,25 @@ public static class ImportadorPlanillaService
                 }
                 if (deseado == EstadoPartida.Realizada)
                 {
+                    if (unico is null && existente.FueraDeCaja && existente.Estado == EstadoPartida.Realizada)
+                    {
+                        // Ya es un registro fuera de Caja (F-19): se mantiene al día con la planilla, sin conciliar.
+                        molde.Estado = EstadoPartida.Realizada; molde.FueraDeCaja = true;
+                        var difRegistro = Diferencias(existente, molde, deseado);
+                        if (difRegistro.Count == 0) { reporte.Add(Fila(p, DestinoFila.YaImportada, null, existente)); continue; }
+                        Copiar(molde, existente);
+                        actualizadas.Add(existente);
+                        reporte.Add(Fila(p, DestinoFila.Actualizada, $"Registro fuera de Caja. Cambió en la planilla: {string.Join("; ", difRegistro)}.", existente));
+                        continue;
+                    }
+                    if (unico is null && guardarFueraDeCaja && p.Candidatos.Count == 0)
+                    {
+                        Copiar(molde, existente);
+                        existente.Estado = EstadoPartida.Realizada; existente.FueraDeCaja = true;
+                        actualizadas.Add(existente);
+                        reporte.Add(Fila(p, DestinoFila.FueraDeCaja, "Ya estaba importada como pendiente; la planilla lo da por hecho sin movimiento de Caja: queda como registro fuera de Caja.", existente));
+                        continue;
+                    }
                     if (unico is null)
                     {
                         reporte.Add(Fila(p, p.Candidatos.Count == 0 ? DestinoFila.SinMovimiento : DestinoFila.Ambigua,
@@ -393,6 +417,7 @@ public static class ImportadorPlanillaService
                 var cambios = Diferencias(existente, molde, deseado);
                 Copiar(molde, existente);
                 existente.Estado = deseado;
+                existente.FueraDeCaja = false; // volvió a pendiente (o se anuló) en la planilla: deja de ser un registro
                 actualizadas.Add(existente);
                 reporte.Add(Fila(p, deseado == EstadoPartida.Anulada ? DestinoFila.Anulada : DestinoFila.Actualizada, $"Cambió en la planilla: {string.Join("; ", cambios)}.", existente));
                 continue;
@@ -423,6 +448,13 @@ public static class ImportadorPlanillaService
                 Conciliar(realizada, unico, ctx);
                 reporte.Add(Fila(p, DestinoFila.Conciliada, null, realizada));
             }
+            else if (guardarFueraDeCaja && p.Candidatos.Count == 0)
+            {
+                // Opción "Guardar los hechos sin movimiento de Caja como registros fuera de Caja": no se crea movimiento.
+                var registro = Crear(db, sucursalId, p, EstadoPartida.Realizada, creadas);
+                registro.FueraDeCaja = true;
+                reporte.Add(Fila(p, DestinoFila.FueraDeCaja, "La planilla lo da por hecho y no hay movimiento de Caja que coincida: queda como registro fuera de Caja (no suma al flujo).", registro));
+            }
             else
                 reporte.Add(Fila(p, p.Candidatos.Count == 0 ? DestinoFila.SinMovimiento : DestinoFila.Ambigua,
                     p.Candidatos.Count == 0 ? "La planilla lo da por hecho y no hay movimiento de Caja que coincida (misma moneda, tipo e importe, ±7 días)."
@@ -433,7 +465,7 @@ public static class ImportadorPlanillaService
 
     private static void Conciliar(Partida p, Mov m, Contexto ctx)
     {
-        p.MovimientoCajaId = m.Id; p.FechaReal = m.Dia; p.Estado = EstadoPartida.Realizada;
+        p.MovimientoCajaId = m.Id; p.FechaReal = m.Dia; p.Estado = EstadoPartida.Realizada; p.FueraDeCaja = false;
         ctx.Vinculados.Add(m.Id);
     }
 
@@ -487,7 +519,8 @@ public static class ImportadorPlanillaService
         if (actual.VentaId != planilla.VentaId || actual.ClienteId != planilla.ClienteId) d.Add("venta o cliente");
         if (actual.ImporteVenta != planilla.ImporteVenta) d.Add($"importe de venta {Usd(actual.ImporteVenta)} → {Usd(planilla.ImporteVenta)}");
         if (actual.Comision != planilla.Comision) d.Add($"comisión {Usd(actual.Comision)} → {Usd(planilla.Comision)}");
-        var estadoActual = actual.Estado == EstadoPartida.Realizada && actual.MovimientoCajaId is null ? EstadoPartida.Pendiente : actual.Estado;
+        // Realizada sin movimiento cuenta como pendiente, salvo un registro fuera de Caja (F-19), que es un hecho.
+        var estadoActual = actual.Estado == EstadoPartida.Realizada && actual.MovimientoCajaId is null && !actual.FueraDeCaja ? EstadoPartida.Pendiente : actual.Estado;
         if (estadoActual != deseado) d.Add($"estado {actual.Estado} → {deseado}");
         return d;
     }
@@ -504,6 +537,8 @@ public static class ImportadorPlanillaService
         // (sin esos datos) conservan su huella y no pasan a contar como editadas a mano.
         if (p.ImporteVenta is not null || p.Comision is not null)
             texto += $"|{p.ImporteVenta?.ToString("0.00", inv)}|{p.Comision?.ToString("0.00", inv)}";
+        // Fase 3b: igual con la marca de registro fuera de Caja (las partidas sin la marca conservan su huella).
+        if (p.FueraDeCaja) texto += "|fuera";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(texto)))[..16];
     }
 
@@ -618,7 +653,8 @@ public static class ImportadorPlanillaService
     }
 
     private static ReporteImportacion ArmarReporte(string archivo, bool aplicado, LecturaPlanilla lectura, List<FilaInterpretada> interpretadas,
-        List<FilaReporte> filas, List<DefectoPlanilla> defectos, List<PartidaHuerfana> huerfanas, EfectoFlujo efecto, List<Guid> creadas, List<Guid> actualizadas)
+        List<FilaReporte> filas, List<DefectoPlanilla> defectos, List<PartidaHuerfana> huerfanas, EfectoFlujo efecto, List<Guid> creadas, List<Guid> actualizadas,
+        bool guardarFueraDeCaja = false)
     {
         var hojas = lectura.Hojas.Select(h =>
         {
@@ -672,8 +708,13 @@ public static class ImportadorPlanillaService
         resumen["Defectos"] = defectos.Count;
         resumen["ParesCambio"] = pares.Count;
         resumen["YaNoEstanEnLaPlanilla"] = huerfanas.Count;
+        // Registros fuera de Caja que deja la corrida (F-19): cuántos y por cuánto, por hoja, rubro y moneda.
+        var fueraDeCaja = filas.Where(x => x.Destino == DestinoFila.FueraDeCaja && x.Moneda is not null)
+            .GroupBy(x => new { x.Hoja, x.Rubro, Moneda = x.Moneda!.Value })
+            .Select(g => new TotalFueraDeCaja(g.Key.Hoja, g.Key.Rubro, g.Key.Moneda, g.Count(), g.Sum(x => x.Importe ?? 0)))
+            .OrderBy(x => x.Hoja).ThenBy(x => x.Moneda).ToList();
         return new ReporteImportacion(archivo, DateTimeOffset.UtcNow, aplicado, hojas, filas, defectos, pares, comisiones, huerfanas, efecto,
-            resumen, creadas, actualizadas);
+            resumen, creadas, actualizadas, guardarFueraDeCaja, fueraDeCaja);
     }
 
     // ── CSV ───────────────────────────────────────────────────────────────────
@@ -711,6 +752,11 @@ public static class ImportadorPlanillaService
             sb.Append("\r\nComisiones en USD (importe de venta − importe pagado; se guardan en la partida del cobro)\r\nHoja;Fila;Concepto;Importe de venta;Comisión;Guardada\r\n");
             foreach (var c in r.Comisiones)
                 sb.Append(string.Join(';', T(c.Hoja), c.Fila, T(c.Concepto), N(c.ImporteVenta), N(c.Importe), c.Guardada ? "Sí" : "No")).Append("\r\n");
+        }
+        if (r.FueraDeCaja is { Count: > 0 } fuera)
+        {
+            sb.Append("\r\nRegistros fuera de Caja (hechos sin movimiento de Caja; no suman al flujo)\r\nHoja;Rubro;Moneda;Cantidad;Total\r\n");
+            foreach (var x in fuera) sb.Append(string.Join(';', T(x.Hoja), x.Rubro, x.Moneda, x.Cantidad, N(x.Total))).Append("\r\n");
         }
         return [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes(sb.ToString())];
     }

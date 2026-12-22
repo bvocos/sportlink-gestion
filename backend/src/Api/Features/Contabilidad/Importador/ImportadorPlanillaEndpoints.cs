@@ -78,11 +78,21 @@ public static class ImportadorPlanillaEndpoints
         return (lectura, nombre, null, confirmo);
     }
 
+    /// <summary>
+    /// Opción "Guardar los hechos sin movimiento de Caja como registros fuera de Caja" (Fase 3b, F-19): apagada por defecto.
+    /// Llega como campo del formulario (fueraDeCaja = true) o en la URL (?fueraDeCaja=true).
+    /// </summary>
+    public static bool GuardarFueraDeCaja(HttpRequest request)
+    {
+        static bool Si(string? v) => string.Equals(v, "true", StringComparison.OrdinalIgnoreCase);
+        return Si(request.Query["fueraDeCaja"].FirstOrDefault()) || request.HasFormContentType && Si(request.Form["fueraDeCaja"].FirstOrDefault());
+    }
+
     private static async Task<IResult> Analizar(HttpRequest request, ClaimsPrincipal user, AppDbContext db, CancellationToken ct, string? formato = null)
     {
         var (lectura, archivo, error, _) = await LeerArchivo(request, ct);
         if (error is not null) return error;
-        var reporte = await ImportadorPlanillaService.Ejecutar(db, user, lectura!, archivo, aplicar: false, FechaArgentina.Hoy(), ct);
+        var reporte = await ImportadorPlanillaService.Ejecutar(db, user, lectura!, archivo, aplicar: false, FechaArgentina.Hoy(), ct, GuardarFueraDeCaja(request));
         return string.Equals(formato, "csv", StringComparison.OrdinalIgnoreCase)
             ? Results.File(ImportadorPlanillaService.Csv(reporte), "text/csv; charset=utf-8", $"analisis-planilla-{FechaArgentina.Hoy():yyyy-MM-dd}.csv")
             : Results.Ok(reporte);
@@ -94,7 +104,7 @@ public static class ImportadorPlanillaEndpoints
         if (error is not null) return error;
         if (!confirmo)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["confirmo"] = ["Confirmá la importación (confirmo = true)."] });
-        return Results.Ok(await ImportadorPlanillaService.Ejecutar(db, user, lectura!, archivo, aplicar: true, FechaArgentina.Hoy(), ct));
+        return Results.Ok(await ImportadorPlanillaService.Ejecutar(db, user, lectura!, archivo, aplicar: true, FechaArgentina.Hoy(), ct, GuardarFueraDeCaja(request)));
     }
 
     private static async Task<IResult> Deshacer(DeshacerRequest? r, HttpRequest request, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
